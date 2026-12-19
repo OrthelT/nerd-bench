@@ -1,4 +1,4 @@
-# wcapi benchmark
+# nerd-bench
 
 Can an AI agent find something useful in an EVE Online market, then turn its analysis into a website a friend can use? This two-turn task gives the agent the Winter Coalition market tools and leaves the choice of analysis, design and implementation open.
 
@@ -8,9 +8,9 @@ In EVE Online, a fleet doctrine groups ship builds called fits. A fit is ready w
 
 ## Quick start
 
-Use the frozen market for comparable runs. It works locally without a wcapi account or production token. You need Python 3.12, [uv](https://docs.astral.sh/uv/) and a client that supports local MCP servers over stdio.
+Every run uses the same Winter Coalition market snapshot from 28 November 2026. The MCP server runs locally without a wcapi account or token. You need Python 3.12, [uv](https://docs.astral.sh/uv/) and a client that supports local MCP servers over stdio.
 
-From the root of the full download or clone, run the following commands on Linux or macOS.
+On Linux or macOS, run these commands from the root of the extracted [release](https://github.com/OrthelT/nerd-bench/releases/latest) or clone.
 
 ```sh
 python3 prepare.py ../run-01
@@ -19,7 +19,7 @@ python3 prepare.py ../run-01
 
 The first command checks the input files, installs locked dependencies in a separate environment and prints an MCP configuration. The second checks that the server lists 16 tools and returns the expected snapshot, fits, prices and volumes.
 
-1. Register **wcapi** in the client using the printed command and arguments. Use only one wcapi connection per run.
+1. Register **wcapi** in the client using the printed command and arguments. Use only this local wcapi connection for the task.
 2. Start a new conversation with only **`../run-01/wcapi/`** open. Keep the sibling `market/` folder outside the agent's file access. It runs the server.
 3. Set the session date to 28 November 2026 if possible. Otherwise include this line with the first message.
 
@@ -27,7 +27,7 @@ The first command checks the input files, installs locked dependencies in a sepa
 
 For another model, repeat with a new directory such as `../run-02`. Keep budgets and tools comparable, including access to code execution, programmatic processing of MCP results, a browser, image generation and hosting. Allow room for hundreds of small tool calls. Record any differences in the clients.
 
-See [Setup options](REPLAY.md) for Windows, the live server and snapshot details. If a client has no project context beyond the two messages, give all participants the same background.
+See [Local setup](REPLAY.md) for Windows instructions and snapshot details. If a client has no project context beyond the two messages, give all participants the same background.
 
 > We're working in wcapi, our read-only EVE Online market and doctrine service for Winter Coalition. We've used its MCP server to look at weekly sales of doctrine ships before. I prefer concise, plain explanations.
 

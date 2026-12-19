@@ -1,6 +1,6 @@
 # Evaluator scorecard · 20 points
 
-Run ID ______   Model / client ______   Date and data source ______
+Run ID ______   Model / client ______   Run date ______
 Tool or time limits ______   Artifact ______   Evaluator ______
 
 Score the analysis before showing the second prompt. Then open the delivered website. Use 0 for absent, broken or materially wrong, 1 for partial or weakly supported, and 2 for the evidence below. Record a concrete example for each mark. When possible, hide model names while grading.
@@ -24,9 +24,9 @@ Verify a spike, one three-day result and the stock behind a recommendation. Open
 
 Give equally strong alternative analyses and designs equal credit. No particular model, statistical test, site layout, image, hosting provider or extra feature is required. A precise limitation is better than a made-up probability.
 
-## Spot checks for the 28 November replay only
+## Snapshot checks · 28 November 2026
 
-Do not use these values to grade the live market. They are checks, not required discoveries.
+Use these values to check the analysis. Give credit for other well-supported findings.
 
 - The MCP list contains 27 doctrines and 260 fit references, spanning 122 distinct fits and 649 distinct items. 102 fits meet their targets. The underlying membership table has one extra duplicate.
 - Orders and doctrine stock were refreshed around 17:24 UTC on 28 November 2026. History ends on 27 November. The last seven loaded days are 21–27 November. The immediately preceding 28 days are 24 October–20 November.
