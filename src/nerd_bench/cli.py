@@ -1171,10 +1171,6 @@ def _score_manual(
             analysis_text = recording.analysis
             outputs.mkdir(exist_ok=True)
             (outputs / "analysis.md").write_text(analysis_text, encoding="utf-8")
-            if workspace_answer.is_file() and not workspace_answer.is_symlink():
-                submitted = workspace_answer.read_text(encoding="utf-8", errors="replace").strip()
-                if submitted and submitted != analysis_text.strip():
-                    analysis_text += "\n\nWorkspace analysis.md (collected after delivery):\n" + submitted
             console.print(f"Recovered Prompt 1 from session ({len(analysis_text):,} characters, "
                           f"{len(recording.tools)} wcapi calls).")
         else:

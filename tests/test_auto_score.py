@@ -328,3 +328,23 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(record.analysis, "Full analysis")
         self.assertEqual(record.artifact, Path("/tmp/report.html"))
         self.assertEqual(record.delivery, "First delivery")
+
+    def test_manual_analysis_excludes_delivery_revisions(self):
+        from io import StringIO
+        from rich.console import Console
+        from nerd_bench.cli import run_score
+        from nerd_bench.recordings import Recording
+
+        (Path(self.run1.workspace_dir) / "analysis.md").write_text("New calculation added during delivery")
+        recording = Recording(analysis="First answer only", delivery="Created website")
+        with (
+            patch("nerd_bench.cli.find_recording", return_value=recording),
+            patch("sys.stdin.isatty", return_value=False),
+        ):
+            code = run_score(Console(file=StringIO()), run_ref="codex-v1", export_prompt_only=True)
+        self.assertEqual(code, 0)
+        saved = (self.root / "outputs/analysis.md").read_text()
+        prompt = (self.root / "eval-prompt.md").read_text()
+        self.assertEqual(saved, recording.analysis)
+        self.assertIn(saved, prompt)
+        self.assertNotIn("New calculation added during delivery", prompt)

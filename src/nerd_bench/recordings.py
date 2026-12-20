@@ -21,28 +21,69 @@ class Recording:
     artifact: Path | None = None
 
 
+# Only fields from the frozen wcapi schemas belong in grading evidence.
+_TOOL_FIELDS = {
+    "get_freshness": (),
+    "search_market_items": (
+        "query",
+        "category_id",
+        "category_name",
+        "group_id",
+        "group_name",
+        "sort_by",
+        "descending",
+        "limit",
+    ),
+    "get_market_item": ("type_id", "type_name"),
+    "get_order_book": ("type_id", "side", "limit"),
+    "get_market_history": ("type_id", "days"),
+    "get_watchlist": ("query", "category_id", "group_id", "limit"),
+    "get_low_stock_items": (
+        "max_days",
+        "min_daily_volume",
+        "category_name",
+        "group_name",
+        "only_watchlist",
+        "limit",
+    ),
+    "get_market_movers": (
+        "recent_days",
+        "baseline_days",
+        "metric",
+        "direction",
+        "min_recent_volume",
+        "limit",
+    ),
+    "list_doctrines": ("only_below_target",),
+    "get_doctrine": ("doctrine_id", "name"),
+    "get_fit": ("fit_id", "fit_name"),
+    "get_doctrine_gaps": ("max_readiness_pct", "doctrine_id", "limit"),
+    "get_doctrine_item_demand": ("max_readiness_pct", "doctrine_id", "market_flag", "limit"),
+    "get_item_doctrine_usage": ("type_id", "type_name"),
+    "get_fit_cost": ("fit_id", "fit_name"),
+}
+
+
+def _fields(args: dict, names: tuple[str, ...]) -> dict:
+    return {k: args[k] for k in names if k in args and not isinstance(args[k], (dict, list))}
+
+
 def tool_evidence(item: dict) -> dict:
     """Keep names, parameters and success, excluding unrelated terminal and tool output."""
-    args = item.get("arguments") or {}
+    tool = item["tool"]
+    args = item.get("arguments")
+    if not isinstance(args, dict):
+        args = {}
+    arguments = _fields(args, _TOOL_FIELDS.get(tool, ()))
+    if tool == "price_items" and isinstance(args.get("items"), list):
+        arguments["items"] = [
+            _fields(row, ("type_id", "type_name", "quantity"))
+            for row in args["items"]
+            if isinstance(row, dict)
+        ]
     return {
-        "tool": item["tool"],
-        "arguments": {
-            k: v
-            for k, v in args.items()
-            if k
-            in {
-                "type_id",
-                "fit_id",
-                "doctrine_id",
-                "days",
-                "limit",
-                "offset",
-                "recent_days",
-                "baseline_days",
-                "min_recent_volume",
-                "direction",
-            }
-        },
+        "tool": tool,
+        "arguments": arguments,
         "success": item.get("status") == "completed" and not item.get("error"),
     }
 
