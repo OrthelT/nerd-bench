@@ -802,6 +802,26 @@ def run_benchmark(
         return 130
 
 
+def _short_timestamp(iso_utc: str, *, include_year: bool = False) -> str:
+    """Format an ISO UTC timestamp compactly for narrow terminal tables."""
+    if not iso_utc:
+        return "—"
+    # Input: 2026-12-20T02:10:44Z
+    cleaned = iso_utc.replace("T", " ").rstrip("Z")
+    if len(cleaned) >= 16:
+        return f"{cleaned[:16]}Z" if include_year else f"{cleaned[5:16]}Z"
+    return iso_utc
+
+
+def _relative_run_path(workspace_dir: str, runs_dir: str) -> str:
+    """Show a short path relative to runs_dir when possible."""
+    try:
+        rel = Path(workspace_dir).resolve().relative_to(Path(runs_dir).expanduser().resolve())
+        return rel.as_posix()
+    except ValueError:
+        return workspace_dir
+
+
 def run_status(console: Console) -> int:
     """Display versioned run history and detected agents."""
     print_banner(console, "Status & Run History")
@@ -828,40 +848,101 @@ def run_status(console: Console) -> int:
     ]
 
     if all_runs:
+        width = console.width
         table = Table(title="Versioned benchmark runs", border_style="cyan", title_justify="left")
-        table.add_column("Run ID", style="bold cyan")
-        table.add_column("Agent", style="bold white")
-        table.add_column("Model", style="magenta")
-        table.add_column("Status")
-        table.add_column("Score", justify="right")
-        table.add_column("Timestamp (UTC)", style="dim")
-        table.add_column("Workspace", style="dim")
-        for run in all_runs:
-            if not run.is_valid:
-                state = "[red]missing[/red]"
-            elif run.score is not None:
-                state = "[green]scored[/green]"
-            elif run.is_used:
-                state = "[cyan]launched[/cyan]"
-            else:
-                state = "[yellow]ready[/yellow]"
-            if run.score is not None:
+
+        if width < 95:
+            table.add_column("Run", style="bold cyan", no_wrap=True)
+            table.add_column("Model", style="magenta", overflow="ellipsis")
+            table.add_column("Status", no_wrap=True)
+            table.add_column("Score", justify="right", no_wrap=True)
+            for run in all_runs:
+                state = (
+                    "[red]missing[/red]"
+                    if not run.is_valid
+                    else (
+                        "[green]scored[/green]"
+                        if run.score is not None
+                        else ("[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]")
+                    )
+                )
+                score_text = (
+                    f"[bold green]{run.score.total_score}/20[/bold green]"
+                    if run.score is not None
+                    else "[dim]—[/dim]"
+                )
+                table.add_row(
+                    run.run_id,
+                    run.model_tested or "[dim]default[/dim]",
+                    state,
+                    score_text,
+                )
+        elif width < 130:
+            table.add_column("Run ID", style="bold cyan", no_wrap=True)
+            table.add_column("Agent", style="bold white", no_wrap=True)
+            table.add_column("Model", style="magenta", overflow="ellipsis")
+            table.add_column("Status", no_wrap=True)
+            table.add_column("Score", justify="right", no_wrap=True)
+            table.add_column("Updated", style="dim", no_wrap=True)
+            for run in all_runs:
+                state = (
+                    "[red]missing[/red]"
+                    if not run.is_valid
+                    else (
+                        "[green]scored[/green]"
+                        if run.score is not None
+                        else ("[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]")
+                    )
+                )
                 score_text = (
                     f"[bold green]{run.score.total_score}/20[/bold green] "
                     f"[dim]({run.score.analysis_score}+{run.score.website_score})[/dim]"
+                    if run.score is not None
+                    else "[dim]—[/dim]"
                 )
-            else:
-                score_text = "[dim]—[/dim]"
-            stamp = (run.score.scored_at if run.score else None) or run.launched_at or run.created_at
-            table.add_row(
-                run.run_id,
-                run.display_name,
-                run.model_tested or "[dim]default[/dim]",
-                state,
-                score_text,
-                stamp,
-                run.workspace_dir,
-            )
+                stamp = (run.score.scored_at if run.score else None) or run.launched_at or run.created_at
+                table.add_row(
+                    run.run_id,
+                    run.display_name,
+                    run.model_tested or "[dim]default[/dim]",
+                    state,
+                    score_text,
+                    _short_timestamp(stamp, include_year=False),
+                )
+        else:
+            table.add_column("Run ID", style="bold cyan", no_wrap=True)
+            table.add_column("Agent", style="bold white", no_wrap=True)
+            table.add_column("Model", style="magenta", overflow="ellipsis")
+            table.add_column("Status", no_wrap=True)
+            table.add_column("Score", justify="right", no_wrap=True)
+            table.add_column("Updated (UTC)", style="dim", no_wrap=True)
+            table.add_column("Folder", style="dim", overflow="ellipsis")
+            for run in all_runs:
+                state = (
+                    "[red]missing[/red]"
+                    if not run.is_valid
+                    else (
+                        "[green]scored[/green]"
+                        if run.score is not None
+                        else ("[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]")
+                    )
+                )
+                score_text = (
+                    f"[bold green]{run.score.total_score}/20[/bold green] "
+                    f"[dim]({run.score.analysis_score}+{run.score.website_score})[/dim]"
+                    if run.score is not None
+                    else "[dim]—[/dim]"
+                )
+                stamp = (run.score.scored_at if run.score else None) or run.launched_at or run.created_at
+                table.add_row(
+                    run.run_id,
+                    run.display_name,
+                    run.model_tested or "[dim]default[/dim]",
+                    state,
+                    score_text,
+                    _short_timestamp(stamp, include_year=True),
+                    _relative_run_path(run.workspace_dir, cfg.runs_dir),
+                )
         console.print(table)
     else:
         console.print(
