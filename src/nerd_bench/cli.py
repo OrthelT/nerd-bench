@@ -45,6 +45,14 @@ from .scorer import (
     save_score_outputs,
 )
 from .terminal import launch_in_new_terminal
+from .tmux_cockpit import (
+    attach_cockpit_session,
+    ensure_tmux_conf,
+    kill_cockpit_session,
+    session_exists,
+    start_cockpit_session,
+    tmux_executable,
+)
 from .ui import (
     MenuItem,
     multi_select,
@@ -1042,6 +1050,300 @@ def run_score(
     return 0
 
 
+def run_tmux_config(console: Console, *, reset: bool = False) -> int:
+    """Interactive wizard to generate/customize the nerd-bench tmux cockpit config."""
+    print_banner(console, "tmux Cockpit Configuration")
+    cfg = load_config()
+    settings = cfg.tmux
+
+    if reset:
+        conf_path = ensure_tmux_conf(settings, overwrite=True)
+        console.print(f"[bold green]✓ Regenerated default tmux config:[/bold green] [cyan]{conf_path}[/cyan]\n")
+        return 0
+
+    if not tmux_executable():
+        console.print(
+            "[yellow]tmux was not detected on PATH.[/yellow] "
+            "You can still generate the config now and install tmux later.\n"
+        )
+
+    session_name = Prompt.ask(
+        "[bold]tmux session name[/bold]",
+        default=settings.session_name or "nerd-bench",
+        console=console,
+    ).strip() or "nerd-bench"
+
+    layout_choice = single_select(
+        console,
+        "Default layout for simultaneous runs",
+        [
+            MenuItem(
+                value="windows",
+                label="Windows (Recommended)",
+                detail="Window 0: Scorer & Prompts · Windows 1..N: One full window per agent",
+            ),
+            MenuItem(
+                value="grid",
+                label="Tiled Grid",
+                detail="Window 0: Scorer & Prompts · Window 1: All agents side-by-side in panes",
+            ),
+        ],
+    )
+    if not layout_choice:
+        console.print("[dim]Canceled.[/dim]")
+        return 130
+
+    default_agents: list[str] = []
+    if cfg.agents:
+        agent_items = [
+            MenuItem(
+                value=key,
+                label=profile.display_name,
+                detail=f"({key})",
+            )
+            for key, profile in sorted(cfg.agents.items())
+        ]
+        pre = set(settings.default_agents) if settings.default_agents else set(cfg.agents.keys())
+        chosen = multi_select(
+            console,
+            "Default agents to launch together in tmux",
+            agent_items,
+            preselected=pre,
+        )
+        if chosen is None:
+            console.print("[dim]Canceled.[/dim]")
+            return 130
+        default_agents = chosen
+    else:
+        console.print(
+            "[dim]No agents configured yet — run [bold]uv run nerd-bench setup[/bold] first "
+            "to pick default agents.[/dim]"
+        )
+
+    inherit_user = Confirm.ask(
+        "Inherit your personal ~/.tmux.conf before applying nerd-bench defaults?",
+        default=settings.inherit_user_tmux_conf,
+        console=console,
+    )
+
+    settings.session_name = session_name
+    settings.layout = layout_choice
+    settings.default_agents = default_agents
+    settings.inherit_user_tmux_conf = inherit_user
+    conf_path = ensure_tmux_conf(settings, overwrite=True)
+    settings.config_file = str(conf_path)
+    save_config(cfg)
+
+    summary = Table(show_header=False, box=None, padding=(0, 1))
+    summary.add_column("Field", style="bold cyan", width=18)
+    summary.add_column("Value")
+    summary.add_row("tmux.conf", f"[white]{conf_path}[/white]")
+    summary.add_row("Session name", session_name)
+    summary.add_row("Layout", layout_choice)
+    summary.add_row(
+        "Default agents",
+        ", ".join(default_agents) if default_agents else "[dim](ask each time)[/dim]",
+    )
+    summary.add_row("Inherit ~/.tmux.conf", "yes" if inherit_user else "no")
+    console.print()
+    console.print(Panel(summary, title="[bold]tmux Cockpit Configured[/bold]", title_align="left", border_style="green"))
+    console.print(
+        "[dim]Launch anytime with [bold cyan]uv run nerd-bench tmux start[/bold cyan] "
+        "(or [bold cyan]uv run nerd-bench tmux start claude codex[/bold cyan]).[/dim]\n"
+    )
+    return 0
+
+
+def run_tmux_start(
+    console: Console,
+    *,
+    agents: list[str] | None = None,
+    layout: str | None = None,
+    session_name: str | None = None,
+    fresh: bool = False,
+    replace_existing: bool = False,
+    detached: bool = False,
+) -> int:
+    """Launch a tmux cockpit with a scorer window and one or more simultaneous runs."""
+    if not tmux_executable():
+        console.print("[bold red]tmux is not installed.[/bold red] Install tmux and try again.")
+        return 1
+
+    try:
+        repo_root = find_repo_root()
+    except RuntimeError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        return 1
+
+    cfg = load_config()
+    if not cfg.agents and not agents:
+        console.print(
+            "[yellow]No agents are configured yet.[/yellow] "
+            "Run [bold cyan]uv run nerd-bench setup[/bold cyan] first."
+        )
+        return 1
+
+    active_session = session_name or cfg.tmux.session_name or "nerd-bench"
+    if session_exists(active_session) and not replace_existing:
+        console.print(
+            f"[yellow]tmux session '{active_session}' is already running.[/yellow]"
+        )
+        if not detached and sys.stdin.isatty():
+            action = single_select(
+                console,
+                f"Session '{active_session}' already exists",
+                [
+                    MenuItem("attach", "Attach to running session"),
+                    MenuItem("replace", "Replace with fresh simultaneous runs"),
+                    MenuItem("cancel", "Cancel"),
+                ],
+            )
+            if action == "attach":
+                return attach_cockpit_session(active_session)
+            if action == "replace":
+                replace_existing = True
+            else:
+                return 0
+        else:
+            console.print(
+                "Run [bold cyan]uv run nerd-bench tmux attach[/bold cyan] or pass [bold]--replace[/bold]."
+            )
+            return 1
+
+    # Determine which agents to launch simultaneously
+    selected_agents: list[str] = list(agents) if agents else []
+    if not selected_agents:
+        agent_items = []
+        for key, profile in sorted(cfg.agents.items()):
+            latest = profile.latest_run
+            if latest and latest.is_valid and not latest.is_used and not fresh:
+                next_info = f"launches {latest.version_tag}"
+            else:
+                next_info = f"auto-creates v{profile.next_version}"
+            agent_items.append(
+                MenuItem(value=key, label=profile.display_name, detail=f"({key}) · {next_info}")
+            )
+        pre = (
+            set(cfg.tmux.default_agents) & set(cfg.agents.keys())
+            if cfg.tmux.default_agents
+            else set(cfg.agents.keys())
+        )
+        picked = multi_select(
+            console,
+            "Select agents to launch simultaneously in tmux",
+            agent_items,
+            preselected=pre,
+        )
+        if not picked:
+            console.print("[dim]Canceled.[/dim]")
+            return 0
+        selected_agents = picked
+
+    print_banner(console, f"tmux Cockpit · {active_session}")
+    planned_runs: list[tuple[RunRecord, object]] = []
+    for agent_query in selected_agents:
+        try:
+            rec = _resolve_run_for_benchmark(
+                console,
+                cfg,
+                agent_query,
+                fresh=fresh,
+                reopen_run=None,
+            )
+        except Exception as exc:
+            console.print(f"[bold red]Error preparing {agent_query}:[/bold red] {exc}")
+            return 1
+        if not rec:
+            return 1
+        plan = build_launch_plan(rec)
+        planned_runs.append((rec, plan))
+
+    try:
+        info = start_cockpit_session(
+            repo_root=repo_root,
+            settings=cfg.tmux,
+            runs=planned_runs,  # type: ignore[arg-type]
+            layout=layout,
+            session_name=active_session,
+            replace_existing=replace_existing,
+        )
+    except Exception as exc:
+        console.print(f"[bold red]Could not start tmux cockpit:[/bold red] {exc}")
+        return 1
+
+    for rec, _ in planned_runs:
+        rec.mark_launched()
+    save_config(cfg)
+
+    table = Table(title=f"tmux session '{info.session_name}' ready", border_style="green", title_justify="left")
+    table.add_column("Window", style="bold cyan", width=8)
+    table.add_column("Name", style="bold white")
+    table.add_column("Contents", style="dim")
+    for idx, name, desc in info.windows:
+        table.add_row(str(idx), name, desc)
+    console.print(table)
+    console.print(
+        f"[dim]Config: {info.config_file}  ·  Buffers pre-loaded: 1-check, 2-prompt1, 3-prompt2 (Ctrl+b =)[/dim]"
+    )
+
+    if detached:
+        console.print(
+            f"[bold green]✓ Started detached.[/bold green] "
+            f"Attach with [bold cyan]uv run nerd-bench tmux attach[/bold cyan]\n"
+        )
+        return 0
+
+    return attach_cockpit_session(info.session_name)
+
+
+def run_tmux_menu(console: Console) -> int:
+    """Interactive hub for `uv run nerd-bench tmux`."""
+    print_banner(console, "tmux Cockpit")
+    cfg = load_config()
+    session = cfg.tmux.session_name or "nerd-bench"
+    running = session_exists(session)
+
+    items: list[MenuItem] = []
+    if running:
+        items.append(
+            MenuItem("attach", f"Attach to running session ({session})", "Rejoin active runs & scorer")
+        )
+    items.append(
+        MenuItem(
+            "start",
+            "Start simultaneous runs + scorer",
+            f"Layout: {cfg.tmux.layout} · auto-versions runs",
+        )
+    )
+    items.append(
+        MenuItem(
+            "config",
+            "Configure tmux cockpit & tmux.conf",
+            str(cfg.tmux.resolved_config_file()),
+        )
+    )
+    if running:
+        items.append(MenuItem("kill", f"Stop running session ({session})", "Kills tmux bench session"))
+    items.append(MenuItem("quit", "Back / Quit"))
+
+    choice = single_select(console, "tmux Cockpit", items)
+    if not choice or choice == "quit":
+        return 0
+    if choice == "attach":
+        return attach_cockpit_session(session)
+    if choice == "start":
+        return run_tmux_start(console)
+    if choice == "config":
+        return run_tmux_config(console)
+    if choice == "kill":
+        if kill_cockpit_session(session):
+            console.print(f"[green]Stopped tmux session '{session}'.[/green]")
+        else:
+            console.print(f"[yellow]Session '{session}' was not running.[/yellow]")
+        return 0
+    return 0
+
+
 def _reopen_menu(console: Console, cfg: BenchConfig) -> int:
     """Let the user choose an earlier run workspace to reopen."""
     items: list[MenuItem] = []
@@ -1100,6 +1402,15 @@ def run_interactive_home(console: Console) -> int:
             )
         )
 
+    if tmux_executable():
+        running_tag = " (running)" if session_exists(cfg.tmux.session_name or "nerd-bench") else ""
+        items.append(
+            MenuItem(
+                value="tmux",
+                label=f"tmux cockpit (multi-run + scorer){running_tag}",
+                detail="Run multiple agents simultaneously alongside the scorer window",
+            )
+        )
     if has_existing_runs:
         items.append(
             MenuItem(
@@ -1123,6 +1434,8 @@ def run_interactive_home(console: Console) -> int:
     choice = single_select(console, "What would you like to do?", items)
     if not choice or choice == "quit":
         return 0
+    if choice == "tmux":
+        return run_tmux_menu(console)
     if choice == "score":
         return run_score(console)
     if choice == "reopen":
@@ -1246,6 +1559,63 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write the blinded evaluator prompt to <run>/eval-prompt.md without calling an LLM.",
     )
 
+    tmux_parser = subparsers.add_parser(
+        "tmux",
+        help="Configure and launch a tmux cockpit with a scorer window and simultaneous runs.",
+    )
+    tmux_sub = tmux_parser.add_subparsers(dest="tmux_action")
+
+    tmux_cfg = tmux_sub.add_parser(
+        "config",
+        help="Generate or customize ~/.config/nerd-bench/tmux.conf and cockpit defaults.",
+    )
+    tmux_cfg.add_argument(
+        "--reset",
+        action="store_true",
+        help="Regenerate the default nerd-bench tmux.conf file.",
+    )
+
+    tmux_start = tmux_sub.add_parser(
+        "start",
+        help="Launch a tmux session with Window 0 (scorer & prompts) and simultaneous agent runs.",
+    )
+    tmux_start.add_argument(
+        "agents",
+        nargs="*",
+        help="Agent keys to launch simultaneously (e.g. claude codex). Omit to pick from a menu.",
+    )
+    tmux_start.add_argument(
+        "--layout",
+        choices=("windows", "grid"),
+        help="Layout for agent runs: 'windows' (1 window per agent) or 'grid' (tiled panes).",
+    )
+    tmux_start.add_argument(
+        "--session",
+        metavar="NAME",
+        help="tmux session name (defaults to configured name, usually 'nerd-bench').",
+    )
+    tmux_start.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Force fresh versioned runs even if the latest version hasn't been launched yet.",
+    )
+    tmux_start.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace an existing tmux session with the same name.",
+    )
+    tmux_start.add_argument(
+        "--detached",
+        action="store_true",
+        help="Create the tmux session in the background without attaching.",
+    )
+
+    tmux_attach = tmux_sub.add_parser("attach", help="Attach to the running nerd-bench tmux session.")
+    tmux_attach.add_argument("--session", metavar="NAME", help="tmux session name.")
+
+    tmux_kill = tmux_sub.add_parser("kill", help="Stop the running nerd-bench tmux session.")
+    tmux_kill.add_argument("--session", metavar="NAME", help="tmux session name.")
+
     subparsers.add_parser(
         "status",
         aliases=["runs"],
@@ -1285,6 +1655,34 @@ def main(argv: list[str] | None = None) -> int:
             website_url_arg=args.url,
             export_prompt_only=args.export_prompt,
         )
+    if args.command == "tmux":
+        cfg = load_config()
+        if args.tmux_action == "config":
+            return run_tmux_config(console, reset=args.reset)
+        if args.tmux_action == "start":
+            return run_tmux_start(
+                console,
+                agents=args.agents or None,
+                layout=args.layout,
+                session_name=args.session,
+                fresh=args.fresh,
+                replace_existing=args.replace,
+                detached=args.detached,
+            )
+        if args.tmux_action == "attach":
+            name = args.session or cfg.tmux.session_name or "nerd-bench"
+            if not session_exists(name):
+                console.print(f"[yellow]No running tmux session named '{name}'.[/yellow]")
+                return 1
+            return attach_cockpit_session(name)
+        if args.tmux_action == "kill":
+            name = args.session or cfg.tmux.session_name or "nerd-bench"
+            if kill_cockpit_session(name):
+                console.print(f"[green]Stopped tmux session '{name}'.[/green]")
+                return 0
+            console.print(f"[yellow]No running tmux session named '{name}'.[/yellow]")
+            return 1
+        return run_tmux_menu(console)
     if args.command in ("status", "runs"):
         return run_status(console)
     if args.command == "prompts":

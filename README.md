@@ -70,6 +70,16 @@ uv run nerd-bench --benchmark <agent>
 
 **Two-window workflow:** `nerd-bench` opens the agent in a **new terminal window** (or tmux split pane) and keeps your current terminal open with the step-by-step evaluator guide and copy-pasteable prompts right beside it. *(Prefer to run inline? Pass `--same-terminal`.)*
 
+**tmux cockpit (multi-run + scorer):** If you use `tmux`, run multiple agents simultaneously alongside a dedicated scorer window:
+
+```sh
+uv run nerd-bench tmux config            # generate ~/.config/nerd-bench/tmux.conf & choose layout
+uv run nerd-bench tmux start             # launch Window 0 (prompts + scorer) & simultaneous runs
+uv run nerd-bench tmux start claude codex --layout grid   # tiled side-by-side panes
+```
+
+The tmux cockpit enables mouse clicks/scrolling, pins each `Run ID` to its pane header, inherits your `~/.tmux.conf` (optional), and pre-loads `1-check`, `2-prompt1`, and `3-prompt2` into named tmux paste buffers (press `Ctrl+b =` in any agent pane to paste a prompt directly). Use `uv run nerd-bench tmux attach` / `kill` to manage the session.
+
 **Automatic run versioning:** The first launch uses `v1`. Each subsequent `uv run nerd-bench --benchmark <agent>` automatically provisions a fresh, verified workspace (`v2`, `v3`, …) so earlier runs and artifacts are never overwritten.
 
 - Score a completed run with an AI evaluator: `uv run nerd-bench score` *(or `uv run nerd-bench score <run-id>`)*

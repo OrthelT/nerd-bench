@@ -204,6 +204,37 @@ class AgentProfile:
         )
 
 
+def default_tmux_conf_path() -> Path:
+    """Return the default path for the generated nerd-bench tmux.conf."""
+    return config_path().parent / "tmux.conf"
+
+
+@dataclass
+class TmuxSettings:
+    """Saved preferences for the tmux multi-run benchmark cockpit."""
+
+    session_name: str = "nerd-bench"
+    layout: str = "windows"  # "windows" | "grid"
+    default_agents: list[str] = field(default_factory=list)
+    inherit_user_tmux_conf: bool = True
+    config_file: str = ""
+
+    def resolved_config_file(self) -> Path:
+        if self.config_file:
+            return Path(self.config_file).expanduser()
+        return default_tmux_conf_path()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TmuxSettings:
+        return cls(
+            session_name=data.get("session_name", "nerd-bench"),
+            layout=data.get("layout", "windows"),
+            default_agents=list(data.get("default_agents", [])),
+            inherit_user_tmux_conf=bool(data.get("inherit_user_tmux_conf", True)),
+            config_file=str(data.get("config_file", "")),
+        )
+
+
 @dataclass
 class BenchConfig:
     """Saved nerd-bench setup state and versioned run registry."""
@@ -212,6 +243,7 @@ class BenchConfig:
     agents: dict[str, AgentProfile] = field(default_factory=dict)
     default_evaluator: str | None = None
     default_evaluator_model: str | None = None
+    tmux: TmuxSettings = field(default_factory=TmuxSettings)
 
     def find_run_by_id(self, run_id: str) -> RunRecord | None:
         """Find a run across all agents by run_id (e.g. 'claude-v1')."""
@@ -287,11 +319,15 @@ def load_config() -> BenchConfig:
             except KeyError:
                 continue
 
+    raw_tmux = raw.get("tmux")
+    tmux_settings = TmuxSettings.from_dict(raw_tmux) if isinstance(raw_tmux, dict) else TmuxSettings()
+
     return BenchConfig(
         runs_dir=raw.get("runs_dir", str(default_runs_dir())),
         agents=agents,
         default_evaluator=raw.get("default_evaluator"),
         default_evaluator_model=raw.get("default_evaluator_model"),
+        tmux=tmux_settings,
     )
 
 
@@ -303,6 +339,7 @@ def save_config(cfg: BenchConfig) -> Path:
         "runs_dir": cfg.runs_dir,
         "default_evaluator": cfg.default_evaluator,
         "default_evaluator_model": cfg.default_evaluator_model,
+        "tmux": asdict(cfg.tmux),
         "agents": {k: asdict(v) for k, v in cfg.agents.items()},
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
