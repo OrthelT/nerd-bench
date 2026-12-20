@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -31,6 +32,7 @@ from .config import (
     slugify,
 )
 from .env import find_repo_root, prepare_run, validate_runs_dir, verify_run
+from .models import discover_models, supports_model_flag
 from .scorer import (
     EVALUATORS_BY_KEY,
     DiscoveredArtifact,
@@ -75,6 +77,7 @@ def _create_versioned_run(
     kind: str,
     display_name: str,
     agent_key: str | None = None,
+    model: str | None = None,
     custom_launch_command: str | None = None,
 ) -> RunRecord:
     """Prepare, verify, and configure the next versioned run for an agent."""
@@ -100,18 +103,63 @@ def _create_versioned_run(
             version=version,
             agent_key=slug,
             display_name=display_name,
+            model=model,
             custom_launch_command=custom_launch_command,
         )
 
     cfg.register_run(record)
+    model_note = f" [dim](model: {record.model_tested})[/dim]" if record.model_tested else ""
     console.print(
         f"  [bold green]✓[/bold green] [bold]{display_name}[/bold] "
-        f"[cyan]{record.version_tag}[/cyan] → [cyan]{dest}[/cyan]"
+        f"[cyan]{record.version_tag}[/cyan]{model_note} → [cyan]{dest}[/cyan]"
     )
     console.print(f"    [dim]{verify_msg}[/dim]")
     for note in notes:
         console.print(f"    [dim]{note}[/dim]")
     return record
+
+
+def _pick_model(
+    console: Console,
+    *,
+    agent_key: str,
+    display_name: str,
+    current_model: str | None = None,
+    title: str | None = None,
+) -> str | None:
+    """Discover available models for a CLI and let the user pick one (or CLI default)."""
+    with console.status(f"[cyan]Discovering available models for {display_name}…[/cyan]", spinner="dots"):
+        options = discover_models(agent_key, current_model=current_model)
+
+    items: list[MenuItem] = [
+        MenuItem(
+            value="__default__",
+            label="CLI default",
+            detail=f"Use {display_name}'s built-in default model (no model flag)",
+        )
+    ]
+    for opt in options:
+        items.append(MenuItem(value=opt.id, label=opt.label, detail=opt.source))
+    items.append(
+        MenuItem(
+            value="__custom__",
+            label="Enter a custom model name…",
+            detail="Type any model ID accepted by this CLI",
+        )
+    )
+
+    menu_title = title or f"Choose default model for {display_name}"
+    choice = single_select(console, menu_title, items)
+    if not choice or choice == "__default__":
+        return None
+    if choice == "__custom__":
+        entered = Prompt.ask(
+            f"[bold]Model name for {display_name}[/bold] [dim](blank for CLI default)[/dim]",
+            default=current_model or "",
+            console=console,
+        ).strip()
+        return entered or None
+    return choice
 
 
 def _prompt_runs_dir(
@@ -161,7 +209,80 @@ def _prompt_custom_agents(console: Console) -> list[tuple[str, str | None]]:
     return custom
 
 
-def run_setup(console: Console, runs_dir_arg: str | None = None) -> int:
+def _prompt_evaluator_setup(
+    console: Console,
+    cfg: BenchConfig,
+    *,
+    evaluator_arg: str | None = None,
+    evaluator_model_arg: str | None = None,
+) -> None:
+    """Configure one consistent AI evaluator agent & optional model during setup."""
+    if evaluator_arg:
+        cfg.default_evaluator = evaluator_arg.strip()
+        if evaluator_model_arg is not None:
+            cfg.default_evaluator_model = evaluator_model_arg.strip() or None
+        return
+
+    detected = detect_evaluators()
+    if not detected:
+        console.print(
+            "\n[dim]No supported headless evaluator CLIs detected on PATH "
+            "(claude, codex, gemini, agy, opencode). You can still export prompts when scoring.[/dim]"
+        )
+        return
+
+    console.print()
+    eval_items: list[MenuItem] = []
+    # Put previously configured evaluator first if still installed
+    ordered = sorted(
+        detected,
+        key=lambda d: (0 if d.spec.key == cfg.default_evaluator else 1, d.spec.key),
+    )
+    for det in ordered:
+        current_note = " · current default" if det.spec.key == cfg.default_evaluator else ""
+        eval_items.append(
+            MenuItem(
+                value=det.spec.key,
+                label=det.spec.display_name,
+                detail=f"({det.spec.key}){current_note} · used consistently across all runs",
+            )
+        )
+    eval_items.append(
+        MenuItem(
+            value="__skip__",
+            label="Skip for now",
+            detail="Choose an evaluator later when running 'uv run nerd-bench score'",
+        )
+    )
+
+    choice = single_select(
+        console,
+        "Choose one consistent AI evaluator for scoring all runs",
+        eval_items,
+    )
+    if not choice or choice == "__skip__":
+        return
+
+    cfg.default_evaluator = choice
+    if evaluator_model_arg is not None:
+        cfg.default_evaluator_model = evaluator_model_arg.strip() or None
+    elif choice in EVALUATORS_BY_KEY:
+        spec = EVALUATORS_BY_KEY[choice]
+        cfg.default_evaluator_model = _pick_model(
+            console,
+            agent_key=choice,
+            display_name=spec.display_name,
+            current_model=cfg.default_evaluator_model,
+            title=f"Pin model for AI evaluator ({spec.display_name})",
+        )
+
+
+def run_setup(
+    console: Console,
+    runs_dir_arg: str | None = None,
+    evaluator_arg: str | None = None,
+    evaluator_model_arg: str | None = None,
+) -> int:
     """Interactive setup wizard (`uv run nerd-bench setup`)."""
     print_banner(console, "Environment Setup")
 
@@ -255,13 +376,31 @@ def run_setup(console: Console, runs_dir_arg: str | None = None) -> int:
         console.print("[yellow]Nothing selected to configure.[/yellow]")
         return 0
 
+    # Pick default models for each selected CLI agent before building runs
+    selected_models: dict[str, str | None] = {}
+    detected_by_key = {item.spec.key: item for item in detected}
+    for key in chosen_known:
+        spec = detected_by_key[key].spec
+        existing_profile = cfg.agents.get(spec.key)
+        current_m = existing_profile.default_model if existing_profile else None
+        if supports_model_flag(spec.key):
+            console.print()
+            selected_models[spec.key] = _pick_model(
+                console,
+                agent_key=spec.key,
+                display_name=spec.display_name,
+                current_model=current_m,
+            )
+        else:
+            selected_models[spec.key] = current_m
+
     console.print()
     console.print("[bold]Building versioned eval environments…[/bold]")
     configured: list[RunRecord] = []
-    detected_by_key = {item.spec.key: item for item in detected}
 
     for key in chosen_known:
         spec = detected_by_key[key].spec
+        chosen_model = selected_models.get(spec.key)
         try:
             rec = _create_versioned_run(
                 console,
@@ -271,7 +410,11 @@ def run_setup(console: Console, runs_dir_arg: str | None = None) -> int:
                 kind=spec.key,
                 display_name=spec.display_name,
                 agent_key=spec.key,
+                model=chosen_model,
             )
+            profile = cfg.agents.get(spec.key)
+            if profile is not None:
+                profile.default_model = chosen_model
             configured.append(rec)
         except Exception as exc:
             console.print(f"  [bold red]✗[/bold red] [bold]{spec.display_name}[/bold]: {exc}")
@@ -281,6 +424,15 @@ def run_setup(console: Console, runs_dir_arg: str | None = None) -> int:
         kind = known.key if known else "generic"
         agent_key = known.key if known else slugify(name)
         display = known.display_name if known else name
+        chosen_model: str | None = None
+        if supports_model_flag(kind):
+            existing_profile = cfg.agents.get(agent_key)
+            chosen_model = _pick_model(
+                console,
+                agent_key=kind,
+                display_name=display,
+                current_model=existing_profile.default_model if existing_profile else None,
+            )
         try:
             rec = _create_versioned_run(
                 console,
@@ -290,11 +442,22 @@ def run_setup(console: Console, runs_dir_arg: str | None = None) -> int:
                 kind=kind,
                 display_name=display,
                 agent_key=agent_key,
+                model=chosen_model,
                 custom_launch_command=launch_cmd,
             )
+            profile = cfg.agents.get(agent_key)
+            if profile is not None:
+                profile.default_model = chosen_model
             configured.append(rec)
         except Exception as exc:
             console.print(f"  [bold red]✗[/bold red] [bold]{display}[/bold]: {exc}")
+
+    _prompt_evaluator_setup(
+        console,
+        cfg,
+        evaluator_arg=evaluator_arg,
+        evaluator_model_arg=evaluator_model_arg,
+    )
 
     saved_path = save_config(cfg)
     console.print()
@@ -306,16 +469,29 @@ def run_setup(console: Console, runs_dir_arg: str | None = None) -> int:
     summary = Table(title="Ready to benchmark", border_style="green", title_justify="left")
     summary.add_column("Run ID", style="bold cyan")
     summary.add_column("Agent", style="bold white")
+    summary.add_column("Model", style="magenta")
     summary.add_column("Launch command", style="green")
     summary.add_column("Workspace", style="dim")
     for rec in configured:
         summary.add_row(
             rec.run_id,
             rec.display_name,
+            rec.model_tested or "[dim]CLI default[/dim]",
             f"uv run nerd-bench --benchmark {rec.agent}",
             rec.workspace_dir,
         )
     console.print(summary)
+    if cfg.default_evaluator:
+        eval_name = (
+            EVALUATORS_BY_KEY[cfg.default_evaluator].display_name
+            if cfg.default_evaluator in EVALUATORS_BY_KEY
+            else cfg.default_evaluator
+        )
+        model_tag = f" ({cfg.default_evaluator_model})" if cfg.default_evaluator_model else ""
+        console.print(
+            f"[bold]Consistent AI evaluator:[/bold] [green]{eval_name}{model_tag}[/green] "
+            "[dim](used automatically by 'uv run nerd-bench score')[/dim]"
+        )
     console.print(f"[dim]Config saved to {saved_path}[/dim]")
     console.print(
         "[dim]Subsequent [bold]--benchmark <agent>[/bold] runs automatically increment versions "
@@ -331,6 +507,7 @@ def _resolve_run_for_benchmark(
     *,
     fresh: bool,
     reopen_run: str | None,
+    model_override: str | None = None,
 ) -> RunRecord | None:
     """Resolve which versioned run to launch, auto-versioning when prior runs were used."""
     repo_root = find_repo_root()
@@ -356,11 +533,20 @@ def _resolve_run_for_benchmark(
                 f"({target.workspace_dir}).[/red]"
             )
             return None
+        if model_override:
+            target.model_tested = model_override
+            target.write_manifest()
+            save_config(cfg)
         return target
 
     if profile is not None:
+        effective_model = model_override if model_override is not None else profile.default_model
         latest = profile.latest_run
         if latest and latest.is_valid and not latest.is_used and not fresh:
+            if model_override and latest.model_tested != model_override:
+                latest.model_tested = model_override
+                latest.write_manifest()
+                save_config(cfg)
             return latest
 
         if latest and latest.is_used and not fresh:
@@ -387,6 +573,7 @@ def _resolve_run_for_benchmark(
             kind=profile.kind,
             display_name=profile.display_name,
             agent_key=profile.agent,
+            model=effective_model,
             custom_launch_command=profile.launch_command,
         )
         save_config(cfg)
@@ -410,6 +597,7 @@ def _resolve_run_for_benchmark(
             kind=spec.key,
             display_name=spec.display_name,
             agent_key=spec.key,
+            model=model_override,
         )
         save_config(cfg)
         return rec
@@ -431,6 +619,7 @@ def _resolve_run_for_benchmark(
             kind="generic",
             display_name=agent_query,
             agent_key=slugify(agent_query),
+            model=model_override,
         )
         save_config(cfg)
         return rec
@@ -445,6 +634,7 @@ def run_benchmark(
     *,
     fresh: bool = False,
     reopen_run: str | None = None,
+    model_override: str | None = None,
     same_terminal: bool = False,
     skip_pause: bool = False,
     no_launch: bool = False,
@@ -458,6 +648,7 @@ def run_benchmark(
             agent_query,
             fresh=fresh,
             reopen_run=reopen_run,
+            model_override=model_override,
         )
     except Exception as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
@@ -479,6 +670,8 @@ def run_benchmark(
         f"[dim](nerd-bench {record.benchmark_version} · snapshot {record.snapshot_date})[/dim]",
     )
     info_table.add_row("Agent", f"[bold]{record.display_name}[/bold] [dim]({record.agent})[/dim]")
+    if record.model_tested:
+        info_table.add_row("Model", f"[magenta]{record.model_tested}[/magenta]")
     info_table.add_row("Workspace", f"[white]{record.workspace_dir}[/white]")
     info_table.add_row("MCP config", f"[dim]{record.mcp_config}[/dim]")
     if plan.argv:
@@ -613,7 +806,20 @@ def run_status(console: Console) -> int:
     """Display versioned run history and detected agents."""
     print_banner(console, "Status & Run History")
     cfg = load_config()
-    console.print(f"[bold]Eval runs folder:[/bold] [cyan]{cfg.runs_dir}[/cyan]\n")
+    console.print(f"[bold]Eval runs folder:[/bold] [cyan]{cfg.runs_dir}[/cyan]")
+    if cfg.default_evaluator:
+        eval_name = (
+            EVALUATORS_BY_KEY[cfg.default_evaluator].display_name
+            if cfg.default_evaluator in EVALUATORS_BY_KEY
+            else cfg.default_evaluator
+        )
+        model_tag = f" ({cfg.default_evaluator_model})" if cfg.default_evaluator_model else ""
+        console.print(f"[bold]AI evaluator:[/bold]     [green]{eval_name}{model_tag}[/green]")
+    else:
+        console.print(
+            "[bold]AI evaluator:[/bold]     [dim]not set (configure via 'uv run nerd-bench setup')[/dim]"
+        )
+    console.print()
 
     all_runs: list[RunRecord] = [
         run
@@ -625,6 +831,7 @@ def run_status(console: Console) -> int:
         table = Table(title="Versioned benchmark runs", border_style="cyan", title_justify="left")
         table.add_column("Run ID", style="bold cyan")
         table.add_column("Agent", style="bold white")
+        table.add_column("Model", style="magenta")
         table.add_column("Status")
         table.add_column("Score", justify="right")
         table.add_column("Timestamp (UTC)", style="dim")
@@ -646,7 +853,15 @@ def run_status(console: Console) -> int:
             else:
                 score_text = "[dim]—[/dim]"
             stamp = (run.score.scored_at if run.score else None) or run.launched_at or run.created_at
-            table.add_row(run.run_id, run.display_name, state, score_text, stamp, run.workspace_dir)
+            table.add_row(
+                run.run_id,
+                run.display_name,
+                run.model_tested or "[dim]default[/dim]",
+                state,
+                score_text,
+                stamp,
+                run.workspace_dir,
+            )
         console.print(table)
     else:
         console.print(
@@ -930,14 +1145,14 @@ def run_score(
         else:
             artifacts_evaluated.append(website_url)
 
-    # 4. Optional label for the model that was tested
+    # 4. Optional label for the model that was tested (skip prompt if already pinned at setup/launch)
     if tested_model_arg is not None:
         run.model_tested = tested_model_arg.strip() or None
-    elif sys.stdin.isatty():
+    elif not run.model_tested and not non_interactive and sys.stdin.isatty():
         tested = Prompt.ask(
             f"[bold]Model tested in {run.run_id}[/bold] "
             "[dim](optional label for records, e.g. claude-sonnet-4-6)[/dim]",
-            default=run.model_tested or "",
+            default="",
             console=console,
         ).strip()
         if tested:
@@ -959,21 +1174,36 @@ def run_score(
         console.print(f"\n[bold green]✓ Exported blinded grading prompt to:[/bold green] [cyan]{out_prompt}[/cyan]\n")
         return 0
 
-    # 6. Choose evaluator CLI & optional model
+    # 6. Resolve evaluator CLI & optional model (use locked setup evaluator by default)
     evaluator_key = evaluator_arg
     evaluator_model = evaluator_model_arg
+    used_setup_default = False
 
-    if not evaluator_key:
+    if not evaluator_key and cfg.default_evaluator:
+        evaluator_key = cfg.default_evaluator
+        if evaluator_model is None:
+            evaluator_model = cfg.default_evaluator_model
+        used_setup_default = True
+        eval_name = (
+            EVALUATORS_BY_KEY[evaluator_key].display_name
+            if evaluator_key in EVALUATORS_BY_KEY
+            else evaluator_key
+        )
+        m_tag = f" ({evaluator_model})" if evaluator_model else ""
+        console.print(
+            f"\n[bold]Using configured evaluator:[/bold] [green]{eval_name}{m_tag}[/green] "
+            "[dim](override with --evaluator or change via 'uv run nerd-bench setup')[/dim]"
+        )
+    elif not evaluator_key:
         detected = detect_evaluators()
         eval_items: list[MenuItem] = []
         for det in detected:
             same_note = " · same family as tested agent" if det.spec.key == run.kind else ""
-            default_note = " · last used" if det.spec.key == cfg.default_evaluator else ""
             eval_items.append(
                 MenuItem(
                     value=det.spec.key,
                     label=det.spec.display_name,
-                    detail=f"({det.spec.key}){default_note}{same_note}",
+                    detail=f"({det.spec.key}){same_note}",
                 )
             )
         eval_items.append(
@@ -997,16 +1227,15 @@ def run_score(
             return 0
         evaluator_key = choice
 
-    if evaluator_model is None and evaluator_key in EVALUATORS_BY_KEY and sys.stdin.isatty():
-        spec = EVALUATORS_BY_KEY[evaluator_key]
-        default_m = cfg.default_evaluator_model if cfg.default_evaluator == evaluator_key else ""
-        chosen_model = Prompt.ask(
-            f"[bold]Evaluator model for {spec.display_name}[/bold] "
-            f"[dim](Enter for default · {spec.model_hint})[/dim]",
-            default=default_m or "",
-            console=console,
-        ).strip()
-        evaluator_model = chosen_model or None
+        if evaluator_model is None and evaluator_key in EVALUATORS_BY_KEY and sys.stdin.isatty():
+            spec = EVALUATORS_BY_KEY[evaluator_key]
+            chosen_model = Prompt.ask(
+                f"[bold]Evaluator model for {spec.display_name}[/bold] "
+                f"[dim](Enter for default · {spec.model_hint})[/dim]",
+                default="",
+                console=console,
+            ).strip()
+            evaluator_model = chosen_model or None
 
     # 7. Run AI evaluator & record structured score
     eval_display = (
@@ -1041,7 +1270,8 @@ def run_score(
     score_json, score_md = save_score_outputs(run, result)
     run.score = result.to_summary(score_json)
     run.write_manifest()
-    if evaluator_key in EVALUATORS_BY_KEY:
+    # Save evaluator as default only if none was configured yet (don't clobber setup default on --evaluator override)
+    if not cfg.default_evaluator and not used_setup_default and evaluator_key in EVALUATORS_BY_KEY:
         cfg.default_evaluator = evaluator_key
         cfg.default_evaluator_model = evaluator_model
     save_config(cfg)
@@ -1344,6 +1574,150 @@ def run_tmux_menu(console: Console) -> int:
     return 0
 
 
+def _safe_delete_run_dir(run_dir: Path, runs_root: Path, repo_root: Path | None) -> bool:
+    """Safely delete a run directory only if it lives strictly inside runs_root."""
+    resolved = run_dir.expanduser().resolve()
+    root = runs_root.expanduser().resolve()
+    if resolved == root or root not in resolved.parents:
+        return False
+    if repo_root is not None and (resolved == repo_root or repo_root in resolved.parents):
+        return False
+    if not resolved.exists():
+        return False
+    shutil.rmtree(resolved)
+    # Clean up empty <runs_root>/<agent>/ folder if nothing remains inside it
+    parent = resolved.parent
+    if parent != root and root in parent.parents and parent.is_dir():
+        try:
+            if not any(parent.iterdir()):
+                parent.rmdir()
+        except OSError:
+            pass
+    return True
+
+
+def run_clear(
+    console: Console,
+    *,
+    targets: list[str] | None = None,
+    clear_all: bool = False,
+    keep_files: bool = False,
+    assume_yes: bool = False,
+) -> int:
+    """Clear selected or all existing benchmark runs from history and disk."""
+    print_banner(console, "Clear Runs")
+    cfg = load_config()
+
+    all_runs: list[RunRecord] = [
+        run
+        for key in sorted(cfg.agents)
+        for run in cfg.agents[key].runs
+    ]
+    if not all_runs:
+        console.print("[dim]No existing runs to clear.[/dim]\n")
+        return 0
+
+    selected: list[RunRecord] = []
+    seen_ids: set[str] = set()
+
+    if clear_all:
+        selected = list(all_runs)
+    elif targets:
+        for ref in targets:
+            found_run = cfg.find_run_by_id(ref)
+            if found_run:
+                if found_run.run_id not in seen_ids:
+                    seen_ids.add(found_run.run_id)
+                    selected.append(found_run)
+                continue
+            profile = cfg.get_profile(ref)
+            if profile and profile.runs:
+                for run in profile.runs:
+                    if run.run_id not in seen_ids:
+                        seen_ids.add(run.run_id)
+                        selected.append(run)
+                continue
+            console.print(f"[yellow]No run or agent matched '{ref}'.[/yellow]")
+        if not selected:
+            return 1
+    else:
+        items = [
+            MenuItem(
+                value=run.run_id,
+                label=f"{run.run_id}  ({run.display_name})",
+                detail=f"{run.status_label} · {run.run_dir}",
+            )
+            for run in all_runs
+        ]
+        chosen_ids = multi_select(
+            console,
+            "Select runs to clear (press 'a' for all)",
+            items,
+            preselected=set(),
+        )
+        if not chosen_ids:
+            console.print("[dim]No runs cleared.[/dim]\n")
+            return 0
+        for run_id in chosen_ids:
+            found = cfg.find_run_by_id(run_id)
+            if found:
+                selected.append(found)
+
+    session = cfg.tmux.session_name or "nerd-bench"
+    if not keep_files and session_exists(session):
+        console.print(
+            f"[yellow]Note: tmux session '{session}' is currently running.[/yellow] "
+            "Stop it first (`uv run nerd-bench tmux kill`) if any selected runs are open.\n"
+        )
+
+    table = Table(title="Runs to clear", border_style="yellow", title_justify="left")
+    table.add_column("Run ID", style="bold cyan")
+    table.add_column("Agent", style="bold white")
+    table.add_column("Status", style="dim")
+    table.add_column("Directory", style="dim")
+    for run in selected:
+        table.add_row(run.run_id, run.display_name, run.status_label, run.run_dir)
+    console.print(table)
+
+    action_desc = (
+        f"Remove {len(selected)} run(s) from history (keeping files on disk)?"
+        if keep_files
+        else f"Delete {len(selected)} run(s) from disk and history?"
+    )
+    if not assume_yes:
+        if not Confirm.ask(f"[bold yellow]{action_desc}[/bold yellow]", default=False, console=console):
+            console.print("[dim]Canceled.[/dim]\n")
+            return 0
+
+    try:
+        repo_root: Path | None = find_repo_root()
+    except RuntimeError:
+        repo_root = None
+    runs_root = Path(cfg.runs_dir)
+
+    deleted_dirs = 0
+    for run in selected:
+        if not keep_files:
+            if _safe_delete_run_dir(Path(run.run_dir), runs_root, repo_root):
+                deleted_dirs += 1
+        profile = cfg.agents.get(run.agent)
+        if profile:
+            profile.runs = [r for r in profile.runs if r.run_id != run.run_id]
+
+    save_config(cfg)
+    if keep_files:
+        console.print(
+            f"\n[bold green]✓ Cleared {len(selected)} run(s) from history[/bold green] "
+            "[dim](files kept on disk).[/dim]\n"
+        )
+    else:
+        console.print(
+            f"\n[bold green]✓ Cleared {len(selected)} run(s)[/bold green] "
+            f"[dim](removed {deleted_dirs} folder(s) from disk; configured agents & evaluator kept).[/dim]\n"
+        )
+    return 0
+
+
 def _reopen_menu(console: Console, cfg: BenchConfig) -> int:
     """Let the user choose an earlier run workspace to reopen."""
     items: list[MenuItem] = []
@@ -1426,6 +1800,13 @@ def run_interactive_home(console: Console) -> int:
                 detail="Open an earlier run workspace without creating a new version",
             )
         )
+        items.append(
+            MenuItem(
+                value="clear",
+                label="Clear existing runs…",
+                detail="Delete old run workspaces and reset run history",
+            )
+        )
     items.append(MenuItem(value="status", label="View run history & scores", detail=cfg.runs_dir))
     items.append(MenuItem(value="setup", label="Run setup / add agents", detail=cfg.runs_dir))
     items.append(MenuItem(value="prompts", label="Show benchmark prompts", detail="Copy-paste cheatsheet"))
@@ -1440,6 +1821,8 @@ def run_interactive_home(console: Console) -> int:
         return run_score(console)
     if choice == "reopen":
         return _reopen_menu(console, cfg)
+    if choice == "clear":
+        return run_clear(console)
     if choice == "status":
         return run_status(console)
     if choice == "setup":
@@ -1468,6 +1851,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--benchmark",
         metavar="AGENT",
         help="Launch a benchmark run for an agent (auto-versions v1, v2, v3… on repeat runs).",
+    )
+    parser.add_argument(
+        "-m",
+        "--model",
+        metavar="MODEL",
+        help="With --benchmark, override the agent's configured default model for this run.",
     )
     parser.add_argument(
         "--run",
@@ -1510,6 +1899,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--runs-dir",
         metavar="PATH",
         help="Directory where versioned eval runs will be stored (outside this repo).",
+    )
+    setup_parser.add_argument(
+        "-e",
+        "--evaluator",
+        metavar="CLI",
+        help="Set the consistent AI evaluator CLI used across all runs (claude, codex, gemini, agy, opencode).",
+    )
+    setup_parser.add_argument(
+        "--evaluator-model",
+        metavar="MODEL",
+        help="Optional model to pin for the consistent AI evaluator.",
     )
 
     score_parser = subparsers.add_parser(
@@ -1616,6 +2016,32 @@ def build_parser() -> argparse.ArgumentParser:
     tmux_kill = tmux_sub.add_parser("kill", help="Stop the running nerd-bench tmux session.")
     tmux_kill.add_argument("--session", metavar="NAME", help="tmux session name.")
 
+    clear_parser = subparsers.add_parser(
+        "clear",
+        help="Delete selected or all existing benchmark runs from disk and history.",
+    )
+    clear_parser.add_argument(
+        "targets",
+        nargs="*",
+        help="Run IDs or agent keys to clear (e.g. claude-v1, codex). Omit to pick from a menu.",
+    )
+    clear_parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Clear all runs across every configured agent (keeps agent profiles & evaluator).",
+    )
+    clear_parser.add_argument(
+        "--keep-files",
+        action="store_true",
+        help="Remove runs from history without deleting their folders on disk.",
+    )
+    clear_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Skip the confirmation prompt.",
+    )
+
     subparsers.add_parser(
         "status",
         aliases=["runs"],
@@ -1636,13 +2062,19 @@ def main(argv: list[str] | None = None) -> int:
             args.benchmark,
             fresh=args.fresh,
             reopen_run=args.run,
+            model_override=args.model,
             same_terminal=args.same_terminal,
             skip_pause=args.yes,
             no_launch=args.no_launch,
         )
 
     if args.command == "setup":
-        return run_setup(console, runs_dir_arg=args.runs_dir)
+        return run_setup(
+            console,
+            runs_dir_arg=args.runs_dir,
+            evaluator_arg=args.evaluator,
+            evaluator_model_arg=args.evaluator_model,
+        )
     if args.command == "score":
         return run_score(
             console,
@@ -1683,6 +2115,14 @@ def main(argv: list[str] | None = None) -> int:
             console.print(f"[yellow]No running tmux session named '{name}'.[/yellow]")
             return 1
         return run_tmux_menu(console)
+    if args.command == "clear":
+        return run_clear(
+            console,
+            targets=args.targets or None,
+            clear_all=args.all,
+            keep_files=args.keep_files,
+            assume_yes=args.yes,
+        )
     if args.command in ("status", "runs"):
         return run_status(console)
     if args.command == "prompts":

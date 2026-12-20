@@ -387,9 +387,9 @@ def print_benchmark_walkthrough(
         "[bold]a)[/bold] Stop at the first complete website delivery."
     )
     console.print(
-        f"[bold]b)[/bold] Run [bold green]{score_cmd}[/bold green] to pick an evaluator model, "
-        "auto-collect workspace artifacts, grade against [cyan]SCORECARD.md[/cyan], and record "
-        "[cyan]score.json[/cyan]."
+        f"[bold]b)[/bold] Run [bold green]{score_cmd}[/bold green] to auto-collect workspace "
+        "artifacts, grade against [cyan]SCORECARD.md[/cyan] with your configured evaluator, and "
+        "record [cyan]score.json[/cyan]."
     )
     console.print(
         "[bold]c)[/bold] [dim](Optional: inspect the website at desktop & phone widths or review "

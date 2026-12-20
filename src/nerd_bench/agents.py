@@ -13,6 +13,7 @@ import sys
 
 from .config import RunRecord, slugify
 from .env import MarketServerInfo
+from .models import CLI_MODEL_FLAGS
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,7 @@ def configure_agent_environment(
     version: int,
     agent_key: str | None = None,
     display_name: str | None = None,
+    model: str | None = None,
     custom_launch_command: str | None = None,
 ) -> tuple[RunRecord, list[str]]:
     """Configure MCP settings for a versioned agent run and write its manifest."""
@@ -268,11 +270,21 @@ def configure_agent_environment(
         workspace_dir=str(info.workspace_dir),
         market_dir=str(info.market_dir),
         mcp_config=str(info.mcp_json_path),
+        model_tested=model.strip() if model and model.strip() else None,
         launch_command=custom_launch_command.strip() if custom_launch_command else None,
         extra=extra,
     )
     record.write_manifest()
     return record, notes
+
+
+def _with_model_flag(argv: list[str] | None, kind: str, model: str | None) -> list[str] | None:
+    if argv is None or not model:
+        return argv
+    flag = CLI_MODEL_FLAGS.get(kind)
+    if not flag:
+        return argv
+    return [*argv, flag, model]
 
 
 def build_launch_plan(record: RunRecord) -> LaunchPlan:
@@ -288,6 +300,7 @@ def build_launch_plan(record: RunRecord) -> LaunchPlan:
             if exe
             else None
         )
+        argv = _with_model_flag(argv, "claude", record.model_tested)
         return LaunchPlan(
             argv=argv,
             cwd=cwd,
@@ -301,8 +314,9 @@ def build_launch_plan(record: RunRecord) -> LaunchPlan:
         exe = shutil.which("codex")
         codex_home = str(record.extra.get("codex_home") or (Path(record.run_dir) / "codex-home"))
         env_overrides["CODEX_HOME"] = codex_home
+        argv = _with_model_flag([exe] if exe else None, "codex", record.model_tested)
         return LaunchPlan(
-            argv=[exe] if exe else None,
+            argv=argv,
             cwd=cwd,
             env_overrides=env_overrides,
             is_gui=False,
@@ -315,6 +329,7 @@ def build_launch_plan(record: RunRecord) -> LaunchPlan:
     if record.kind == "gemini":
         exe = shutil.which("gemini")
         argv = [exe, "--allowed-mcp-server-names", "wcapi"] if exe else None
+        argv = _with_model_flag(argv, "gemini", record.model_tested)
         return LaunchPlan(
             argv=argv,
             cwd=cwd,
@@ -326,7 +341,7 @@ def build_launch_plan(record: RunRecord) -> LaunchPlan:
 
     if record.kind == "agy":
         exe = shutil.which("agy")
-        argv = [exe] if exe else None
+        argv = _with_model_flag([exe] if exe else None, "agy", record.model_tested)
         return LaunchPlan(
             argv=argv,
             cwd=cwd,
@@ -338,7 +353,7 @@ def build_launch_plan(record: RunRecord) -> LaunchPlan:
 
     if record.kind == "opencode":
         exe = shutil.which("opencode")
-        argv = [exe] if exe else None
+        argv = _with_model_flag([exe] if exe else None, "opencode", record.model_tested)
         return LaunchPlan(
             argv=argv,
             cwd=cwd,

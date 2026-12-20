@@ -155,6 +155,7 @@ class AgentProfile:
     agent: str
     display_name: str
     kind: str
+    default_model: str | None = None
     launch_command: str | None = None
     runs: list[RunRecord] = field(default_factory=list)
 
@@ -199,6 +200,7 @@ class AgentProfile:
             agent=data["agent"],
             display_name=data.get("display_name", data["agent"]),
             kind=data.get("kind", "generic"),
+            default_model=data.get("default_model"),
             launch_command=data.get("launch_command"),
             runs=runs,
         )
@@ -275,6 +277,7 @@ class BenchConfig:
                 agent=run.agent,
                 display_name=run.display_name,
                 kind=run.kind,
+                default_model=run.model_tested,
                 launch_command=run.launch_command,
             )
             self.agents[run.agent] = profile

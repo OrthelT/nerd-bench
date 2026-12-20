@@ -42,8 +42,9 @@ The wizard will:
 
 1. Ask where to store eval runs (must be outside this repo, e.g. `~/nerd-runs`).
 2. Scan your environment for installed coding agents (Claude Code, Codex CLI, Gemini CLI, Antigravity, OpenCode, Cursor, VS Code).
-3. Let you pick one or more detected agents—or add any other agent for a generic setup (`wcapi.json` + clean workspace).
+3. Let you pick one or more detected agents—or add any other agent for a generic setup (`wcapi.json` + clean workspace)—and **discover/select a default model** for each CLI agent (passed automatically at launch and recorded in `run.json`).
 4. Create an isolated workspace and local market server per agent, verify all 16 MCP tools against the `2026-11-28` snapshot, and configure MCP automatically.
+5. Ask you to choose **one consistent AI evaluator agent and model** (from discovered models or a custom ID) so every benchmark run is scored by the same judge. *(You can also pass `--evaluator <cli> --evaluator-model <model>`, or re-run `setup` later to change it.)*
 
 **What setup creates for each run:**
 
@@ -56,34 +57,47 @@ The wizard will:
 
 ## 3. Launch a benchmark
 
-Start from the interactive launcher:
+### Option A — Single run (two-window workflow)
+
+Start from the interactive launcher or launch a configured agent directly:
 
 ```sh
 uv run nerd-bench
-```
-
-Or launch a configured agent directly:
-
-```sh
 uv run nerd-bench --benchmark <agent>
 ```
 
-**Two-window workflow:** `nerd-bench` opens the agent in a **new terminal window** (or tmux split pane) and keeps your current terminal open with the step-by-step evaluator guide and copy-pasteable prompts right beside it. *(Prefer to run inline? Pass `--same-terminal`.)*
+`nerd-bench` opens the agent in a **new terminal window** and keeps your current terminal open with the step-by-step evaluator guide and copy-pasteable prompts right beside it. *(Prefer to run inline? Pass `--same-terminal`.)*
 
-**tmux cockpit (multi-run + scorer):** If you use `tmux`, run multiple agents simultaneously alongside a dedicated scorer window:
+### Option B — tmux cockpit (multiple simultaneous runs + scorer)
+
+If you have `tmux`, run several agents at once alongside a dedicated scorer window:
+
+1. **(Optional, once)** Generate and customize `~/.config/nerd-bench/tmux.conf` and pick your default layout & agents:
 
 ```sh
-uv run nerd-bench tmux config            # generate ~/.config/nerd-bench/tmux.conf & choose layout
-uv run nerd-bench tmux start             # launch Window 0 (prompts + scorer) & simultaneous runs
-uv run nerd-bench tmux start claude codex --layout grid   # tiled side-by-side panes
+uv run nerd-bench tmux config
 ```
 
-The tmux cockpit enables mouse clicks/scrolling, pins each `Run ID` to its pane header, inherits your `~/.tmux.conf` (optional), and pre-loads `1-check`, `2-prompt1`, and `3-prompt2` into named tmux paste buffers (press `Ctrl+b =` in any agent pane to paste a prompt directly). Use `uv run nerd-bench tmux attach` / `kill` to manage the session.
+2. Launch the cockpit (Window `0` = Prompts + Scorer Console; Windows `1..N` = your agents, or `--layout grid` for tiled side-by-side panes):
 
-**Automatic run versioning:** The first launch uses `v1`. Each subsequent `uv run nerd-bench --benchmark <agent>` automatically provisions a fresh, verified workspace (`v2`, `v3`, …) so earlier runs and artifacts are never overwritten.
+```sh
+uv run nerd-bench tmux start
+uv run nerd-bench tmux start claude codex --layout grid
+```
 
-- Score a completed run with an AI evaluator: `uv run nerd-bench score` *(or `uv run nerd-bench score <run-id>`)*
+3. **Using the cockpit:**
+   - **Switch windows / panes:** Click tabs in the bottom bar with your mouse, or press `Ctrl+b 0` (scorer) and `Ctrl+b 1`, `2`, … (agent runs). Each pane's top header stays pinned to its `Run ID`.
+   - **Paste prompts without copying:** `1-check`, `2-prompt1`, and `3-prompt2` are pre-loaded into tmux paste buffers—press `Ctrl+b =` inside any agent pane and hit Enter on the prompt you want.
+   - **Detach / reattach / stop:** Press `Ctrl+b d` to detach while agents keep running; rejoin with `uv run nerd-bench tmux attach` or tear down with `uv run nerd-bench tmux kill`.
+
+### Automatic run versioning
+
+The first launch uses `v1`. Each subsequent `uv run nerd-bench --benchmark <agent>` (or `tmux start`) automatically provisions a fresh, verified workspace (`v2`, `v3`, …) so earlier runs and artifacts are never overwritten.
+
+- Override the model for a single run: `uv run nerd-bench --benchmark <agent> --model <model>`
+- Score a completed run: `uv run nerd-bench score` *(or `uv run nerd-bench score <run-id>`)*
 - Reopen an existing run workspace without creating a new version: `uv run nerd-bench --benchmark <agent> --run <run-id>` *(or `--run latest`)*
+- Clear old runs and reclaim disk space: `uv run nerd-bench clear` *(or `uv run nerd-bench clear <run-id|agent>` / `clear --all`)*
 - Inspect run history & recorded scores: `uv run nerd-bench runs` *(or `status`)*
 - Print the copy-paste prompts anytime: `uv run nerd-bench prompts`
 
@@ -140,7 +154,7 @@ The scorer will:
 
 1. **Auto-discover workspace artifacts** — detects HTML, Markdown, and supporting files the agent created inside `wcapi/` and runs deterministic checks (viewport meta, responsive CSS, external vs. self-contained offline assets).
 2. **Collect the analysis output** — read directly from your clipboard, load a saved transcript file, or paste in the terminal (and optionally fetch a hosted website URL).
-3. **Let you choose an evaluator model** — pick any installed CLI (`claude`, `codex`, `gemini`, `agy`, `opencode`) and optional `--model`, or export the blinded grading prompt (`--export-prompt`).
+3. **Use your configured evaluator automatically** — runs the consistent evaluator agent (and pinned model) chosen during `setup` so all runs are judged uniformly. *(Override for a single run with `--evaluator <cli> --model <model>`, or export the blinded grading prompt with `--export-prompt`.)*
 4. **Grade & record results** — evaluates all 10 criteria blinded against [SCORECARD.md](SCORECARD.md) and the 28 November 2026 ground-truth checks, verifies the arithmetic (`/12` analysis + `/8` website = `/20` total), prints a full breakdown with evidence, and writes both `<run>/score.json` and `<run>/SCORECARD-RESULT.md`.
 
 *(You can still grade manually with [SCORECARD.md](SCORECARD.md) if you prefer.)*
