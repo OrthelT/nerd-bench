@@ -19,6 +19,7 @@ from rich.text import Text
 from . import __version__
 from .agents import (
     DetectedAgent,
+    LaunchPlan,
     build_launch_plan,
     configure_agent_environment,
     detect_installed_agents,
@@ -26,6 +27,8 @@ from .agents import (
 )
 from .config import (
     AgentProfile,
+    exclusive,
+    config_path,
     BenchConfig,
     RunRecord,
     load_config,
@@ -41,13 +44,14 @@ from .scorer import (
     build_evaluator_prompt,
     detect_evaluators,
     discover_workspace_artifacts,
-    fetch_url_html,
+    review_websites,
     load_scorecard_rubric,
     parse_and_validate_score,
     read_clipboard,
     run_evaluator_cli,
     save_score_outputs,
 )
+from .recordings import find_recording
 from .terminal import launch_in_new_terminal
 from .tmux_cockpit import (
     attach_cockpit_session,
@@ -879,7 +883,7 @@ def run_status(console: Console) -> int:
             elif run.score is not None:
                 state = "[green]scored[/green]"
             else:
-                state = "[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]"
+                state = Text(run.status_label, style="cyan" if run.is_used else "yellow")
 
             score_text = "[dim]—[/dim]"
             if run.score is not None:
@@ -905,6 +909,9 @@ def run_status(console: Console) -> int:
             table.add_row(*row)
         if not stacked:
             console.print(table)
+        for run in all_runs:
+            if run.status_label in ("attention", "blocked"):
+                console.print(Text(f"{run.run_id} · {run.extra['auto']['reason']}"))
     else:
         console.print(
             "[yellow]No runs configured yet.[/yellow] "
@@ -1107,6 +1114,28 @@ def run_score(
     if not run:
         return 1
 
+    try:
+        with exclusive(Path(run.run_dir) / ".score.lock"):
+            cfg = load_config()
+            run = cfg.find_run_by_id(run.run_id)
+            if not run:
+                raise RuntimeError("Run was removed.")
+            if "auto" in run.extra:
+                raise RuntimeError(f"Managed run. Use nerd-bench auto-score {run.run_id} to resume or view its score.")
+            return _score_manual(console, cfg, run, scorecard_text, evaluator_arg, evaluator_model_arg,
+                                 tested_model_arg, analysis_path_arg, website_path_arg,
+                                 website_url_arg, export_prompt_only)
+    except (RuntimeError, OSError, ValueError) as exc:
+        console.print(str(exc), style="red", markup=False)
+        return 1
+
+
+def _score_manual(
+    console: Console, cfg: BenchConfig, run: RunRecord, scorecard_text: str,
+    evaluator_arg: str | None, evaluator_model_arg: str | None, tested_model_arg: str | None,
+    analysis_path_arg: str | None, website_path_arg: str | None, website_url_arg: str | None,
+    export_prompt_only: bool,
+) -> int:
     console.print(
         f"[bold]Scoring run:[/bold] [cyan]{run.run_id}[/cyan] "
         f"[dim]({run.display_name} · {run.workspace_dir})[/dim]"
@@ -1133,12 +1162,30 @@ def run_score(
     # 2. Capture Prompt 1 analysis / transcript
     console.print()
     try:
-        analysis_text = _capture_analysis_text(
-            console,
-            run,
-            analysis_path_arg=analysis_path_arg,
-            text_artifacts=text_artifacts,
-        )
+        recording = find_recording(run)
+        outputs = Path(run.run_dir) / "outputs"
+        workspace_answer = Path(run.workspace_dir) / "analysis.md"
+        if analysis_path_arg is None and recording:
+            analysis_text = recording.analysis
+            outputs.mkdir(exist_ok=True)
+            (outputs / "analysis.md").write_text(analysis_text, encoding="utf-8")
+            if workspace_answer.is_file() and not workspace_answer.is_symlink():
+                submitted = workspace_answer.read_text(encoding="utf-8", errors="replace").strip()
+                if submitted and submitted != analysis_text.strip():
+                    analysis_text += "\n\nWorkspace analysis.md (collected after delivery):\n" + submitted
+            console.print(f"Recovered Prompt 1 from session ({len(analysis_text):,} characters, "
+                          f"{len(recording.tools)} wcapi calls).")
+        else:
+            if not analysis_path_arg:
+                for candidate in (outputs / "analysis.md", workspace_answer):
+                    if candidate.is_file() and not candidate.is_symlink() and candidate.stat().st_size:
+                        analysis_path_arg = str(candidate)
+                        break
+            if not analysis_path_arg and not sys.stdin.isatty():
+                raise RuntimeError("No completed Prompt 1 found. Supply --analysis FILE.")
+            analysis_text = _capture_analysis_text(
+                console, run, analysis_path_arg=analysis_path_arg, text_artifacts=text_artifacts,
+            )
     except KeyboardInterrupt:
         console.print("[dim]Scoring canceled.[/dim]")
         return 130
@@ -1149,48 +1196,50 @@ def run_score(
     # 3. Collect website HTML files and optional hosted URL
     website_files: list[tuple[str, str]] = []
     artifacts_evaluated: list[str] = []
-    for art in html_artifacts[:4]:
-        website_files.append((art.rel_path, art.abs_path.read_text(encoding="utf-8", errors="replace")))
-        artifacts_evaluated.append(art.rel_path)
+    website_url = website_url_arg
+    interactive = sys.stdin.isatty() and not (evaluator_arg and analysis_path_arg)
+    if not website_path_arg and not website_url:
+        if recording and recording.artifact and interactive:
+            source = recording.artifact
+            console.print(Text(f"Recorded artifact source: {source}"))
+            if source.suffix.lower() in (".html", ".htm") and source.is_file() and not source.is_symlink():
+                if Confirm.ask("Review this local copy? Hosted access remains unverified", console=console):
+                    website_path_arg = str(source)
+        if not website_path_arg and interactive and not any(a.rel_path == "website.html" for a in html_artifacts):
+            extra = Prompt.ask("Website URL or HTML path (Enter for discovered files)",
+                               default="", console=console).strip()
+            if extra.startswith(("http://", "https://")):
+                website_url = extra
+            elif extra:
+                website_path_arg = extra
 
     if website_path_arg:
-        wp = Path(website_path_arg).expanduser()
-        if not wp.is_file():
-            console.print(f"[bold red]Website file not found:[/bold red] {wp}")
-            return 1
-        website_files.append((wp.name, wp.read_text(encoding="utf-8", errors="replace")))
-        artifacts_evaluated.append(str(wp))
-
-    non_interactive = bool(evaluator_arg and analysis_path_arg)
-    website_url = website_url_arg
-    if website_url is None and not website_path_arg and not non_interactive and sys.stdin.isatty():
-        prompt_label = (
-            "[bold]Hosted website URL or extra HTML file[/bold] "
-            "[dim](Enter to use discovered files)[/dim]"
-            if website_files
-            else "[bold]Hosted website URL or path to HTML file[/bold] "
-            "[dim](Enter if no website was delivered)[/dim]"
-        )
-        extra_site = Prompt.ask(prompt_label, default="", console=console).strip()
-        if extra_site:
-            if extra_site.startswith(("http://", "https://")):
-                website_url = extra_site
-            else:
-                ep = Path(extra_site).expanduser()
-                if ep.is_file():
-                    website_files.append((ep.name, ep.read_text(encoding="utf-8", errors="replace")))
-                    artifacts_evaluated.append(str(ep))
-                else:
-                    console.print(f"[yellow]Path not found ({ep}); ignoring.[/yellow]")
-
-    fetched_url_html: str | None = None
+        path = Path(website_path_arg).expanduser()
+        website_files.append((path.name, path.read_text(encoding="utf-8", errors="replace")))
+        artifacts_evaluated.append(str(path))
+    elif not website_url:
+        targets = [a for a in html_artifacts if a.rel_path == "website.html"] or html_artifacts[:4]
+        for art in targets:
+            source_text = art.abs_path.read_text(encoding="utf-8", errors="replace")
+            if any(source_text == html for _, html in website_files):
+                continue
+            website_files.append((art.rel_path, source_text))
+            artifacts_evaluated.append(art.rel_path)
     if website_url:
-        with console.status(f"[cyan]Fetching {website_url}…[/cyan]", spinner="dots"):
-            fetched_url_html, fetch_err = fetch_url_html(website_url)
-        if fetch_err:
-            console.print(f"[yellow]Could not fetch {website_url}: {fetch_err}[/yellow]")
-        else:
-            artifacts_evaluated.append(website_url)
+        if not website_url.startswith(("http://", "https://")):
+            raise ValueError("Website URL must use HTTP or HTTPS.")
+        artifacts_evaluated.append(website_url)
+    if not website_files and not website_url and recording and recording.artifact:
+        raise RuntimeError("Recorded artifact unavailable. Supply --website FILE or --url URL.")
+    with console.status("Checking desktop and phone layouts…"):
+        reviews, images = review_websites(run, website_files, website_url)
+    if website_url and not website_files:
+        for view in reviews[0]["viewports"].values():
+            text = " ".join(f.get("text", "") for f in view["frames"])
+            login = any(word in text.lower() for word in ("sign in", "log in", "access denied", "request access"))
+            if len(text.strip()) < 100 or (view["http_status"] or 0) >= 400 or (login and len(text) < 1000):
+                raise RuntimeError("Hosted content unverified. Inspect outputs/viewer-0 or use --website FILE.")
+    non_interactive = not interactive
 
     # 4. Optional label for the model that was tested (skip prompt if already pinned at setup/launch)
     if tested_model_arg is not None:
@@ -1211,7 +1260,10 @@ def run_score(
         analysis_text=analysis_text,
         website_files=website_files,
         website_url=website_url,
-        fetched_url_html=fetched_url_html,
+        fetched_url_html=None,
+        tools=recording.tools if recording else None,
+        delivery=recording.delivery if recording else "",
+        reviews=reviews,
         other_artifacts=other_artifacts,
     )
 
@@ -1300,6 +1352,7 @@ def run_score(
             raw_output = run_evaluator_cli(
                 evaluator_key=evaluator_key,
                 prompt=prompt,
+                images=images,
                 model=evaluator_model,
             )
         result = parse_and_validate_score(
@@ -1314,6 +1367,12 @@ def run_score(
         console.print(f"[bold red]Evaluation failed:[/bold red] {exc}")
         return 1
 
+    if any(name == "website.html" for name, _ in website_files):
+        result.protocol = "local-html-single-pass-v1"
+    if reviews:
+        result.flags.append("sampled_viewer_checks")
+    if recording and recording.artifact and not website_url:
+        result.flags.append("hosted_access_unverified")
     score_json, score_md = save_score_outputs(run, result)
     run.score = result.to_summary(score_json)
     run.write_manifest()
@@ -1436,6 +1495,49 @@ def run_tmux_config(console: Console, *, reset: bool = False) -> int:
     return 0
 
 
+def _auto_plan(run: RunRecord) -> LaunchPlan:
+    if run.kind not in ("codex", "claude"):
+        raise ValueError("Auto-score supports Codex and Claude Code. Use manual mode for other agents.")
+    return LaunchPlan(
+        argv=[sys.executable, "-m", "nerd_bench.cli", "auto-score", run.run_id],
+        cwd=find_repo_root(), is_gui=False, notes=[], fresh_chat_hint="",
+        env_overrides={"NERD_BENCH_CONFIG": str(config_path().resolve())},
+    )
+
+
+def run_auto(console: Console, target: str, retry: bool, website: Path | None) -> int:
+    from .auto_score import auto_score
+    import json
+    import re
+
+    cfg = load_config()
+    try:
+        run = cfg.find_run_by_id(target)
+        match = re.fullmatch(r"([a-z0-9-]+)-(v[0-9]+)", target)
+        if not run and match:
+            root = Path(cfg.runs_dir).expanduser() / match[1] / match[2]
+            manifest = root / "run.json"
+            if manifest.is_file():
+                saved = RunRecord.from_dict(json.loads(manifest.read_text(encoding="utf-8")))
+                if saved.run_id == target and Path(saved.run_dir) == root and "auto" in saved.extra:
+                    run = saved
+        if not run:
+            profile = cfg.get_profile(target)
+            if retry or website or not profile or profile.kind not in ("codex", "claude"):
+                raise ValueError("Choose a configured Codex or Claude profile or an exact run ID to resume.")
+            run = _resolve_run_for_benchmark(console, cfg, target, fresh=False, reopen_run=None)
+        if not run:
+            return 1
+        result = auto_score(run, retry=retry, website=website)
+        if result:
+            root = Path(run.run_dir)
+            print_score_result(console, result, root / "score.json", root / "SCORECARD-RESULT.md")
+        return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        console.print(str(exc), style="red", markup=False)
+        return 1
+
+
 def run_tmux_start(
     console: Console,
     *,
@@ -1445,6 +1547,7 @@ def run_tmux_start(
     fresh: bool = False,
     replace_existing: bool = False,
     detached: bool = False,
+    automatic: bool = False,
 ) -> int:
     """Launch a tmux cockpit with a scorer window and one or more simultaneous runs."""
     if not tmux_executable():
@@ -1522,7 +1625,16 @@ def run_tmux_start(
         selected_agents = picked
 
     print_banner(console, f"tmux Cockpit · {active_session}")
-    planned_runs: list[tuple[RunRecord, object]] = []
+    if automatic:
+        if not cfg.default_evaluator or not cfg.default_evaluator_model:
+            console.print("Configure an evaluator and model with setup first.")
+            return 1
+        for query in selected_agents:
+            profile = cfg.get_profile(query)
+            if not profile or profile.kind not in ("codex", "claude"):
+                console.print("Choose only configured Codex or Claude agents for --auto-score.")
+                return 1
+    planned_runs: list[tuple[RunRecord, LaunchPlan]] = []
     for agent_query in selected_agents:
         try:
             rec = _resolve_run_for_benchmark(
@@ -1537,7 +1649,7 @@ def run_tmux_start(
             return 1
         if not rec:
             return 1
-        plan = build_launch_plan(rec)
+        plan = _auto_plan(rec) if automatic else build_launch_plan(rec)
         planned_runs.append((rec, plan))
 
     try:
@@ -1553,9 +1665,10 @@ def run_tmux_start(
         console.print(f"[bold red]Could not start tmux cockpit:[/bold red] {exc}")
         return 1
 
-    for rec, _ in planned_runs:
-        rec.mark_launched()
-    save_config(cfg)
+    if not automatic:
+        for rec, _ in planned_runs:
+            rec.mark_launched()
+        save_config(cfg)
 
     if (layout or cfg.tmux.layout) == "dashboard" and info.layout == "windows":
         console.print("Using separate agent windows because the dashboard would be too small.")
@@ -1749,16 +1862,25 @@ def run_clear(
         repo_root = None
     runs_root = Path(cfg.runs_dir)
 
-    deleted_dirs = 0
-    for run in selected:
-        if not keep_files:
-            if _safe_delete_run_dir(Path(run.run_dir), runs_root, repo_root):
-                deleted_dirs += 1
-        profile = cfg.agents.get(run.agent)
-        if profile:
-            profile.runs = [r for r in profile.runs if r.run_id != run.run_id]
+    from contextlib import ExitStack
 
-    save_config(cfg)
+    deleted_dirs = 0
+    with ExitStack() as locks:
+        for run in selected:
+            if Path(run.run_dir).is_dir():
+                try:
+                    locks.enter_context(exclusive(Path(run.run_dir) / ".score.lock"))
+                except RuntimeError:
+                    console.print(f"{run.run_id} is active. Wait for scoring to finish.")
+                    return 1
+        for run in selected:
+            if not keep_files:
+                if _safe_delete_run_dir(Path(run.run_dir), runs_root, repo_root):
+                    deleted_dirs += 1
+            profile = cfg.agents.get(run.agent)
+            if profile:
+                profile.runs = [r for r in profile.runs if r.run_id != run.run_id]
+        save_config(cfg)
     if keep_files:
         console.print(
             f"\n[bold green]✓ Cleared {len(selected)} run(s) from history[/bold green] "
@@ -1966,6 +2088,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional model to pin for the consistent AI evaluator.",
     )
 
+    auto = subparsers.add_parser("auto-score", help="Run and score Codex or Claude unattended (uses credits).")
+    auto.add_argument("target", help="Configured agent key to start, exact run ID to resume")
+    auto.add_argument("--website", type=Path, help="Confirm the first local delivery after an ambiguous reply")
+    auto.add_argument("--retry", action="store_true", help="Allow repeating an interrupted paid phase")
+
     score_parser = subparsers.add_parser(
         "score",
         help="Grade a benchmark run with a chosen AI evaluator model and record the score.",
@@ -2033,6 +2160,7 @@ def build_parser() -> argparse.ArgumentParser:
         "start",
         help="Launch a tmux session with Window 0 (scorer & prompts) and simultaneous agent runs.",
     )
+    tmux_start.add_argument("--auto-score", action="store_true", help="Run and grade unattended (uses credits)")
     tmux_start.add_argument(
         "agents",
         nargs="*",
@@ -2129,6 +2257,8 @@ def main(argv: list[str] | None = None) -> int:
             evaluator_arg=args.evaluator,
             evaluator_model_arg=args.evaluator_model,
         )
+    if args.command == "auto-score":
+        return run_auto(console, args.target, args.retry, args.website)
     if args.command == "score":
         return run_score(
             console,
@@ -2154,6 +2284,7 @@ def main(argv: list[str] | None = None) -> int:
                 fresh=args.fresh,
                 replace_existing=args.replace,
                 detached=args.detached,
+                automatic=args.auto_score,
             )
         if args.tmux_action == "attach":
             name = args.session or cfg.tmux.session_name or "nerd-bench"

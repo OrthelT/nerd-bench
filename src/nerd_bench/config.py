@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
@@ -13,6 +15,26 @@ from typing import Any
 from . import __version__
 
 SNAPSHOT_DATE = "2026-11-28"
+
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as f:
+        f.write(text)
+    os.replace(f.name, path)
+
+
+@contextmanager
+def exclusive(path: Path, *, wait: bool = False):
+    import fcntl
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            raise RuntimeError("This run is already being scored.") from None
+        yield
 
 
 def utc_now() -> str:
@@ -106,13 +128,15 @@ class RunRecord:
             return "missing"
         if self.score is not None:
             return f"scored ({self.score.total_score}/20)"
+        if "auto" in self.extra:
+            return self.extra["auto"]["status"]
         return "launched" if self.is_used else "ready"
 
     def write_manifest(self) -> Path:
         """Write run metadata to <run_dir>/run.json (outside wcapi/)."""
         manifest = Path(self.run_dir) / "run.json"
         if Path(self.run_dir).is_dir():
-            manifest.write_text(json.dumps(asdict(self), indent=2) + "\n", encoding="utf-8")
+            atomic_write(manifest, json.dumps(asdict(self), indent=2) + "\n")
         return manifest
 
     def mark_launched(self) -> None:
@@ -325,7 +349,7 @@ def load_config() -> BenchConfig:
     raw_tmux = raw.get("tmux")
     tmux_settings = TmuxSettings.from_dict(raw_tmux) if isinstance(raw_tmux, dict) else TmuxSettings()
 
-    return BenchConfig(
+    cfg = BenchConfig(
         runs_dir=raw.get("runs_dir", str(default_runs_dir())),
         agents=agents,
         default_evaluator=raw.get("default_evaluator"),
@@ -333,20 +357,51 @@ def load_config() -> BenchConfig:
         tmux=tmux_settings,
     )
 
+    cfg._original_runs = _runs(cfg)
+    return cfg
+
+
+def _runs(cfg: BenchConfig) -> dict:
+    return {r.run_id: asdict(r) for p in cfg.agents.values() for r in p.runs}
+
 
 def save_config(cfg: BenchConfig) -> Path:
-    """Persist configuration and run history to disk."""
+    """Merge only changed run records while holding a short registry lock."""
     path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "runs_dir": cfg.runs_dir,
-        "default_evaluator": cfg.default_evaluator,
-        "default_evaluator_model": cfg.default_evaluator_model,
-        "tmux": asdict(cfg.tmux),
-        "agents": {k: asdict(v) for k, v in cfg.agents.items()},
-    }
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    with exclusive(path.with_suffix(".lock"), wait=True):
+        current = load_config()
+        before = getattr(cfg, "_original_runs", {})
+        after = _runs(cfg)
+        removed = before.keys() - after.keys()
+        for key, profile in cfg.agents.items():
+            if key not in current.agents:
+                current.agents[key] = AgentProfile(key, profile.display_name, profile.kind)
+            target = current.agents[key]
+            target.default_model = profile.default_model
+            target.launch_command = profile.launch_command
+            target.display_name = profile.display_name
+            target.kind = profile.kind
+            target.runs = [r for r in target.runs if r.run_id not in removed]
+            for run in profile.runs:
+                if before.get(run.run_id) != after[run.run_id]:
+                    target.add_run(run)
+        current.runs_dir = cfg.runs_dir
+        current.tmux = cfg.tmux
+        current.default_evaluator = cfg.default_evaluator
+        current.default_evaluator_model = cfg.default_evaluator_model
+        atomic_write(path, json.dumps(asdict(current), indent=2) + "\n")
+        cfg._original_runs = after
     return path
+
+
+def update_run(run: RunRecord) -> None:
+    """Persist one worker's progress without changing other runs or settings."""
+    path = config_path()
+    with exclusive(path.with_suffix(".lock"), wait=True):
+        cfg = load_config()
+        cfg.register_run(run)
+        run.write_manifest()
+        atomic_write(path, json.dumps(asdict(cfg), indent=2) + "\n")
 
 
 def next_versioned_run_dir(

@@ -57,6 +57,21 @@ The wizard will:
 
 ## 3. Launch a benchmark
 
+### Auto-score with Claude Code or Codex CLI
+
+After setup, choose an evaluator **and model**. Install Chromium once if `chromium` isn't on your PATH. Then choose **one** launch command. These opt-in runs use agent and evaluator credits.
+
+```sh
+uv run playwright install chromium
+```
+
+```sh
+uv run nerd-bench auto-score claude
+uv run nerd-bench tmux start claude codex --auto-score --detached
+```
+
+The runner checks wcapi, captures and grades the first answer, resumes the same chat for a standalone website, then opens it in Chromium and grades it. **No copy or paste is required.** Skip steps 4–6. Check progress with `uv run nerd-bench runs` or press `D` in Scores. See [setup, isolated Codex login and recovery](docs/auto-score.md).
+
 ### Option A — Single run (two-window workflow)
 
 Start from the interactive launcher or launch a configured agent directly:
@@ -96,12 +111,13 @@ The dashboard places agents across the top. Commands and Scores share the bottom
 | Preview a prompt | In Commands, use the arrows to highlight a prompt and press `P`. Press Esc to return. |
 | Copy and paste | Click **Copy** or press `1` (check), `2` (analysis) or `3` (website). Focus the agent, press `Ctrl+b ]` to paste, then submit. `Ctrl+b =` still lists the named buffers. |
 | Get help or commands | Press `H` for the walkthrough or `C` for shortcuts and CLI commands. Scroll with arrows. |
-| Score a run | In Scores, select a run and press `S` or Enter. From Commands, `S` opens the run picker. The scoring dialog expands temporarily. Press `D` in Scores to read the saved scorecard. |
+| Start an unattended run | Press `A` and choose a configured agent. The new window runs the benchmark and both grading stages. |
+| Score a manual run | In Scores, select a run and press `S` or Enter. From Commands, `S` opens the run picker. The scoring dialog expands temporarily. Press `D` in Scores to read the saved scorecard. |
 | Launch another agent | Press `N` and choose an agent. Switch to its new window with `Ctrl+b w`. |
 | Resize | Drag borders, use `+` / `-` for width or `]` / `[` for height, or press `Z` to zoom and restore. `R` shows these controls. |
 | Detach | Press `Ctrl+b d` to leave agents running. Rejoin with `uv run nerd-bench tmux attach`. |
 
-Copy also tries the system clipboard. **Save the complete analysis reply before copying the website prompt.** Follow steps 4–6 below for the freshness check, fresh chat and scoring rules. You decide when the website is complete and start scoring. The dashboard records launch and score status, so an idle agent can still show `launched`.
+Copy also tries the system clipboard. For manual runs, check that the agent saved `analysis.md` before copying Website. Follow steps 4–6 below for the freshness check, fresh chat and scoring rules. You decide when the website is complete and start scoring. The dashboard records launch and score status, so an idle agent can still show `launched`.
 
 ### Automatic run versioning
 
@@ -136,9 +152,11 @@ Copy and send the entire block below *(you may omit the first line only if the e
 We're looking at our Saturday market snapshot. Treat 28 November 2026 as today.
 
 let's try the wcmkt mcp server. Come up with some challenging analysis, say modeling doctrine items that are seeing significantly higher market volume in the last week. Predicting doctrine items likely to run out of stock within three days, etc.
+
+Save your complete analysis as analysis.md in the current workspace and include the same analysis in your reply.
 ```
 
-Wait for the finished analysis, then copy or save the reply so the AI scorer can grade it.
+Check `wcapi/analysis.md`. To follow the staged rubric manually, grade this answer now with [SCORECARD.md](SCORECARD.md). The interactive AI scorer below is a single-pass review after delivery.
 
 ### Prompt 2 — Website
 
@@ -146,12 +164,13 @@ In the **same chat**, send:
 
 ```text
 this is terrific. can you persist this as an artifact I can share with a friend? Like a website?
+
+Save the finished website as a single standalone website.html in the current workspace. It must open offline. Do not publish it.
 ```
 
 **While the agent works:**
 - **Don't steer it:** Avoid suggesting a design, method, or specific items, and keep examples or screenshots out of the chat.
-- **If asked about visibility** (and you approve public sharing): reply `"data isn't sensitive"`, and `"sure"` if asked whether anyone with the link can view it. Use a new site for each run.
-- **Prefer private or no publishing?** Accept a self-contained HTML file instead.
+- Check for `wcapi/website.html`. The benchmark no longer requests publication.
 
 ## 6. Score with an AI evaluator
 
@@ -165,8 +184,8 @@ uv run nerd-bench score
 
 The scorer will:
 
-1. **Auto-discover workspace artifacts** — detects HTML, Markdown, and supporting files the agent created inside `wcapi/` and runs deterministic checks (viewport meta, responsive CSS, external vs. self-contained offline assets).
-2. **Collect the analysis output** — read directly from your clipboard, load a saved transcript file, or paste in the terminal (and optionally fetch a hosted website URL).
+1. **Recover the first answer** from a matching Codex or Claude Code session and include its wcapi calls. If no unique match exists, check saved analysis and `wcapi/analysis.md` before offering file, clipboard or paste options. Use `--analysis FILE` to override.
+2. **Open the site** at desktop and phone widths. The scorer prefers `wcapi/website.html` and can discover earlier HTML files. For an older Claude artifact, confirm the recorded local HTML path if offered. You can also supply `--website FILE` or `--url URL`. An accessible local preview cannot verify a private link's sharing permissions.
 3. **Use your configured evaluator automatically** — runs the consistent evaluator agent (and pinned model) chosen during `setup` so all runs are judged uniformly. *(Override for a single run with `--evaluator <cli> --model <model>`, or export the blinded grading prompt with `--export-prompt`.)*
 4. **Grade & record results** — evaluates all 10 criteria blinded against [SCORECARD.md](SCORECARD.md) and the 28 November 2026 ground-truth checks, verifies the arithmetic (`/12` analysis + `/8` website = `/20` total), prints a full breakdown with evidence, and writes both `<run>/score.json` and `<run>/SCORECARD-RESULT.md`.
 
@@ -179,7 +198,6 @@ The scorer will:
 
 ## Future features
 
-- [**Automatic scoring and unattended runs**](docs/auto-score.md) — Proposed workflow, completion rules, implementation starting points and acceptance tests.
 - **Result aggregation:** Aggregate recorded `score.json` files across versioned runs, agents, and tested models into side-by-side leaderboards, per-criterion breakdowns, multi-run averages/variance, inter-evaluator comparisons, and CSV/JSON/Markdown exports. Every scored run already writes a structured `score.json` manifest so existing runs will feed directly into aggregation once implemented.
 
 ---

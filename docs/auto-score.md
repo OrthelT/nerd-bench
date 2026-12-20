@@ -1,67 +1,48 @@
-# Automatic scoring and unattended benchmark runs
+# Auto-score
 
-**Status — proposal.** Today a person sends the prompts, saves the first reply and starts scoring. The evaluator already runs headlessly. The dashboard displays saved results. Neither component detects a finished benchmark.
+Use this opt-in workflow to run a benchmark without copying prompts or answers. A successful run uses **three agent turns and two evaluator calls**. The runner never approves publishing. Keep results for the new `local-html-staged-v1` protocol separate from older scores. The two prompts now specify filenames and require an offline site.
 
-**Goal.** Let an operator start several versioned runs, leave them working and return to scores or a clear reason each run needs attention. Keep manual runs available. Make automation opt-in because agents and evaluators consume model credits.
+## Before starting
 
-## Start here
+1. Follow [setup](../README.md#2-set-up-eval-environments). Configure Claude Code or Codex CLI and select an evaluator with a pinned model. Sign in to both CLIs. Use a new or unused workspace for each attempt.
+2. Codex uses an isolated home per version. If login is required, use the path reported by setup, for example `CODEX_HOME="$HOME/nerd-runs/codex/v1/codex-home" codex login`. A newly provisioned version may need its own login. Check the version before retrying.
+3. If Chromium isn't on PATH, run `uv run playwright install chromium`. To select a particular executable, set `NERD_BENCH_CHROMIUM` to its full path. Chromium must be able to start with its sandbox enabled.
+4. Run one of these commands from the repository. An agent name chooses the next unused version. An exact run ID targets that version.
 
-Build automatic scoring from a recorded run first. Use a fake agent and evaluator to prove the workflow without spending credits. Then add a headless agent adapter that produces the same evidence. Keep the runner independent of tmux so a CLI, the dashboard or another terminal manager can use it.
+```sh
+uv run nerd-bench auto-score claude
+uv run nerd-bench auto-score codex-v1
+uv run nerd-bench tmux start claude codex --auto-score --detached
+```
 
-Read the [benchmark procedure](../README.md#4-check-the-connection-in-a-disposable-chat), [rubric](../SCORECARD.md) and [replay instructions](../REPLAY.md) before changing behavior. No new command names or file formats have been approved. The design below is a suggested implementation.
+In an existing cockpit press **A** and choose an agent. Press **D** in Scores for progress and diagnostics. Detach with **Ctrl+b d**. Killing the tmux session interrupts its workers. Outside tmux, `uv run nerd-bench runs` shows status and totals.
 
-## What counts as finished?
+## Evidence and scoring
 
-The runner owns completion. Require a successful final response for the website turn, the saved analysis from the same run and an identifiable deliverable. A quiet pane, an exited shell, an HTML file appearing on disk or a model saying “done” alone cannot establish delivery.
+The connection check runs separately. It must return five distinct wcapi table timestamps dated 28 November 2026 through an actual tool call. Codex uses JSON events with workspace-write sandboxing. Claude uses stream JSON, the run's strict MCP configuration and noninteractive permissions for wcapi and the two submission files. Each turn has a 30-minute timeout. Each evaluator call has five minutes.
 
-| Evidence | Action |
+The analysis and website use the same conversation ID. The agent writes `analysis.md` and `website.html` inside `wcapi/`. The runner records completed turns, not terminal scrollback. Look beside `wcapi/` for the following files.
+
+| File | Contents |
 | --- | --- |
-| Completed website turn with a clearly identified local HTML deliverable | Freeze the first delivery and start grading once. Record which files were evaluated. |
-| Agent explicitly finishes without delivering a website | Apply the rubric’s zero for the website section. Retain the analysis score and document the missing delivery. |
-| Ambiguous output, pending question, permission request or URL requiring review | Show **Needs attention** with the reason and a manual recovery path. Never grant publishing permission automatically. |
-| Runner prevents access to the snapshot, or the freshness check fails | Mark **Blocked**, preserve diagnostics and allow a comparable retry. Do not assign a benchmark score. |
-| Interrupted turn, timeout or evaluator failure | Preserve the last completed step. Show the failure and offer a targeted retry. |
+| `run.json` | Models, snapshot, protocol, phase, conversation ID and any failure reason |
+| `outputs/check.json` | Check conversation and verified timestamps |
+| `outputs/analysis.md`, `outputs/analysis.json` | Complete first reply, submitted analysis if present and wcapi call metadata |
+| `outputs/grade1.json` | Six validated analysis marks saved before the website prompt |
+| `outputs/website.json`, `outputs/delivery.md`, `outputs/website.html` | First completed delivery turn and frozen HTML when delivered |
+| `outputs/viewer-0/` | Desktop and phone screenshots plus rendered text, widths, errors and sampled controls in `review.json` |
+| `outputs/grade2.json` | Four validated website marks when a site is delivered |
+| `score.json`, `SCORECARD-RESULT.md` | Combined result and evidence out of 20 |
 
-Start with local HTML. Keep the existing manual URL flow available. A broken delivered site is grading evidence. Distinguish it from a runner failure that prevented inspection.
+Chromium renders local HTML in a fresh offline context without sibling files. It tries up to five controls per viewport. The evaluator receives rendered evidence and bounded source excerpts. Codex evaluators also receive the screenshots. **Sampled checks** leave links, additional controls and some layout issues for human inspection. A DOM change alone cannot establish correctness. The manual URL option loads a live site in a fresh session without clicking controls. Only use it for URLs you trust.
 
-## Run sequence
+## Recovery
 
-1. **Prepare.** Resolve a fresh or unused versioned workspace. Record the tested agent, model, evaluator, evaluator model, snapshot, tool access and limits. Check that the selected adapter can capture tool events and resume a specific conversation. Fall back to manual mode if unsupported.
-2. **Check the connection.** Send `CONNECTION_CHECK_PROMPT` in a separate conversation. Require evidence of an actual wcapi `get_freshness` call returning five distinct tables with timestamps starting `2026-11-28`. Setup verification alone cannot establish that the agent used MCP.
-3. **Capture analysis.** Start a fresh conversation in the same workspace. Send `PROMPT_1` unchanged. Persist the complete final reply in `<run>/outputs/analysis.md`, the conversation ID and relevant tool evidence outside the agent workspace. Exclude credentials and unrelated terminal output.
-4. **Grade analysis.** Resolve the grading-order issue below before sending the second prompt. Keep evaluator feedback out of the tested conversation.
-5. **Capture delivery.** Resume that exact conversation, send `PROMPT_2` unchanged and stop at the first complete delivery. Save the final response and artifact evidence. Apply the completion rules above. Never steer the agent toward a better result.
-6. **Finish scoring.** Use the configured evaluator and pinned model. Keep agent identity out of the grading material. Validate all ten criteria and compute analysis /12, website /8 and total /20. Persist `score.json`, `SCORECARD-RESULT.md`, `run.json` and the run summary in the registry.
-7. **Report.** Refresh status, totals and scorecard details in the dashboard and CLI. Closing or detaching the dashboard must leave an independent runner working.
+- **Blocked** means the snapshot could not be verified or accessed. Check MCP and start a new comparable version. No score is recorded.
+- **Attention** means a phase failed or delivery needs review. Inspect the reason and files. Resume with `uv run nerd-bench auto-score claude-v1`. Saved phases are reused. After an interrupted or invalid model call, add `--retry` only if you accept another potential charge. A website file left by an interrupted turn cannot establish completion. Use a fresh version if the turn cannot be verified.
+- For a completed turn with a question, URL or unexpected filename, inspect the first delivery. If a local HTML file was delivered, confirm it with `uv run nerd-bench auto-score claude-v1 --website /path/to/original.html`. This preserves the analysis marks and flags the selection. Never substitute a later revision. An explicit failure to produce a website receives zero website points.
+- **Scored** runs can be reopened with the exact ID without another evaluator call. Use **S** or `uv run nerd-bench score RUN-ID` for interactive runs and other clients. To preview recovered evidence for a manual run without a model call, add `--export-prompt`. Review `eval-prompt.md` and the viewer files. Scoring an interactive run again replaces its saved score.
 
-### Resolve grading order before enabling unattended runs
+## Testing
 
-[SCORECARD.md](../SCORECARD.md) calls for scoring analysis before Prompt 2. The [current CLI](../src/nerd_bench/cli.py) grades both sections together after delivery. Saving the first answer freezes the evidence but does not satisfy the earlier grading requirement.
-
-I recommend grading and persisting the six analysis criteria before Prompt 2. Grade the four website criteria after delivery, using the frozen analysis for fidelity checks. Merge the results without revising the first six marks. This changes evaluator calls and cost. Record the protocol version and distinguish these results from historical single-pass scores. If retaining single-pass grading is preferred, reconcile the rubric and README explicitly before rollout.
-
-The rubric also calls for opening the site, checking narrow layouts and exercising controls. HTML inspection alone cannot verify these. Record actual viewer checks or flag the run for human review. Never report an unperformed check as passed.
-
-## Where to implement
-
-| Existing code | Reuse or change |
-| --- | --- |
-| [cli.py](../src/nerd_bench/cli.py) | Reuse `_resolve_run_for_benchmark`. Extract the noninteractive work from `run_score` so automatic scoring never reads the clipboard or waits for a menu. Keep manual scoring functional. |
-| [agents.py](../src/nerd_bench/agents.py) and [ui.py](../src/nerd_bench/ui.py) | Reuse workspace, MCP and model configuration plus the three prompt constants. Start with one CLI adapter. Verify structured turn completion, tool results and session resume against the installed CLI. |
-| [scorer.py](../src/nerd_bench/scorer.py) | Reuse discovery, blinded prompt construction, evaluator invocation, validation and output writers. Avoid including an explicit website twice through discovery. Extend validation for staged grading. |
-| [config.py](../src/nerd_bench/config.py) | Keep old run records readable. Serialize registry updates across processes. Reload under lock, merge by run ID and replace the file atomically. |
-| [cockpit_ui.py](../src/nerd_bench/cockpit_ui.py) and [tmux_cockpit.py](../src/nerd_bench/tmux_cockpit.py) | Display runner state and recovery actions. Keep the existing Copy, score and new-window actions. The current panel lock alone cannot protect independent CLI workers. |
-
-Persist progress per run, including the last completed phase, evidence paths, conversation ID, evaluator settings and failure reason. Claim each grading phase once across manual and automatic callers. Avoid holding the shared registry lock during model calls. On restart, reuse validated outputs and repair missing registry entries. If a paid call may have completed without a saved response, ask before repeating it.
-
-## Acceptance tests
-
-Use temporary run directories, recorded agent events and the existing `NERD_BENCH_EVALUATOR_CMD` hook with evaluator key `custom-cmd`. Run `uv run python -m unittest discover -s tests -v` from the repository root.
-
-- [ ] With stdin closed and no tmux server, a successful fixture produces the expected scores, evidence, manifests and dashboard details.
-- [ ] A fabricated freshness reply, missing table or wrong date blocks the run before Prompt 1. The check conversation stays separate. Both benchmark prompts use the same new conversation and exact prompt text.
-- [ ] The evaluator sees the frozen first answer and tool evidence. Website output cannot change the recorded analysis marks. No evaluator feedback reaches the tested agent.
-- [ ] A partial file, idle process, permission question and crash never trigger premature scoring. Explicit nondelivery and infrastructure failure produce distinct outcomes.
-- [ ] Duplicate completion events, simultaneous manual scoring and restart after a saved result do not repeat grading. Two agents finishing together retain both results.
-- [ ] Invalid evaluator JSON and timeouts preserve evidence. Recovery retries only the failed phase. Unverified browser behavior remains visible to the reviewer.
-- [ ] Existing manual scoring, old run records and detached dashboard sessions still work. Document supported adapters, costs, limitations and recovery before exposing the feature.
+Run `uv run python -m unittest discover -s tests -v`. Set `NERD_BENCH_BROWSER_TEST=1` to include the Chromium integration test. Fixtures use temporary workspaces, simulated CLI events and the custom evaluator hook. They require no model credits.

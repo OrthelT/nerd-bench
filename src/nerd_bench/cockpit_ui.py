@@ -23,6 +23,7 @@ ACTIONS = (
     ("1", "Check       [Copy]"),
     ("2", "Analysis    [Copy]"),
     ("3", "Website     [Copy]"),
+    ("a", "New auto-score run"),
     ("s", "Run scorer"),
     ("n", "New agent window"),
     ("h", "Help"),
@@ -32,11 +33,11 @@ ACTIONS = (
 HELP = """Click a row or use arrows and Enter. Select a prompt and press P to preview it.
 
 1. Copy Check, focus the agent, then press Ctrl+b ] to paste. Submit it. Verify a real freshness call and five dates of 2026-11-28.
-2. Start a fresh chat. Send Analysis. Save the complete reply before copying Website.
+2. Start a fresh chat. Send Analysis. Check analysis.md before copying Website.
 3. Send Website in the same chat. Stop at first complete delivery.
 4. Select the run in Scores and press S. Press D to read the saved scorecard.
 
-N adds a run in a new window. Z toggles zoom. Ctrl+b d detaches."""
+A starts a new unattended run using model credits. D shows progress and recovery. N adds a run in a new window. Z toggles zoom. Ctrl+b d detaches."""
 COMMANDS = """Ctrl+b ]   Paste last copy
 Ctrl+b =   Pick named buffer
 Ctrl+b o   Next pane
@@ -83,22 +84,30 @@ def copy_prompt(prompt: str) -> str:
     return "tmux copy · Ctrl+b ]"
 
 
-def spawn(console: Console, session: str) -> None:
-    from .cli import _resolve_run_for_benchmark
+def spawn(console: Console, session: str, automatic: bool = False) -> None:
+    from .cli import _auto_plan, _resolve_run_for_benchmark
 
     cfg = load_config()
     choices = [MenuItem(key, agent.display_name, key) for key, agent in sorted(cfg.agents.items())]
+    if automatic:
+        choices = [item for item in choices if cfg.agents[item.value].kind in ("codex", "claude")]
+        if not cfg.default_evaluator_model or not cfg.default_evaluator:
+            console.print("Configure an evaluator and model with setup first.")
+            return
     if not choices:
         console.print("Run nerd-bench setup to add agents.")
         return
-    choice = single_select(console, "Launch in a new window", choices + [MenuItem("", "Cancel")])
+    title = "Start auto-score (uses agent and evaluator credits)" if automatic else "Launch in a new window"
+    choice = single_select(console, title, choices + [MenuItem("", "Cancel")])
     if not choice:
         return
     run = _resolve_run_for_benchmark(console, cfg, choice, fresh=False, reopen_run=None)
     if run:
-        open_agent_window(["tmux"], session, run, build_launch_plan(run))
-        run.mark_launched()
-        save_config(cfg)
+        plan = _auto_plan(run) if automatic else build_launch_plan(run)
+        open_agent_window(["tmux"], session, run, plan)
+        if not automatic:
+            run.mark_launched()
+            save_config(cfg)
         console.print(f"Started {run.run_id}. Select its tab or press Ctrl+b w.")
 
 
@@ -120,8 +129,8 @@ def interact(pane: str, action: str, run_id: str | None) -> None:
             # Both panels can initiate a read/modify/write of the same run history.
             with config_path().with_suffix(".cockpit.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if action == "n":
-                    spawn(console, session)
+                if action in ("a", "n"):
+                    spawn(console, session, action == "a")
                 else:
                     if run_score(console, run_ref=run_id) == 130:
                         return
@@ -171,6 +180,17 @@ def details(run: RunRecord) -> str:
     info = (
         f"{run.run_id} · {run.status_label}\n{run.model_tested or 'default'}\n{run.workspace_dir}"
     )
+    if state := run.extra.get("auto"):
+        info += f"\n{state['protocol']} · {state.get('reason', '')}"
+        info += f"\nLast completed phase: {state.get('completed', 'none')}"
+        if not run.score:
+            info += f"\nInspect {run.run_dir}/outputs"
+            if run.status_label == "blocked":
+                info += f"\nCheck MCP and start a new run with nerd-bench auto-score {run.agent}"
+            else:
+                info += f"\nResume: nerd-bench auto-score {run.run_id}"
+                if state.get("pending"):
+                    info += " --retry (may spend credits)"
     if run.score:
         info += f"\nAnalysis {run.score.analysis_score} · Website {run.score.website_score}"
         path = Path(run.run_dir) / "SCORECARD-RESULT.md"
@@ -318,7 +338,7 @@ def panel(screen: curses.window, scores: bool) -> None:
                     page = {"h": HELP, "c": COMMANDS, "r": RESIZE}[key]
                 elif key == "d" and selected_id:
                     page = details(runs[selected])
-                elif key in ("n", "s"):
+                elif key in ("a", "n", "s"):
                     interact(pane, key, selected_id)
                     screen.clearok(True)
                 if page:
