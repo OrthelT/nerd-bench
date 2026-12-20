@@ -52,6 +52,7 @@ The wizard will:
 | `<runs>/<agent>/v1/market/` | Local market server, Python venv, and `wcapi.json` |
 | `<runs>/<agent>/v1/wcapi/` | **The agent's workspace** *(ignore its own README)* |
 | `<runs>/<agent>/v1/run.json` | Run metadata (run ID, version, timestamps, snapshot date) |
+| `<runs>/<agent>/v1/score.json` | Recorded structured score (written after running `score`) |
 
 ## 3. Launch a benchmark
 
@@ -67,10 +68,13 @@ Or launch a configured agent directly:
 uv run nerd-bench --benchmark <agent>
 ```
 
+**Two-window workflow:** `nerd-bench` opens the agent in a **new terminal window** (or tmux split pane) and keeps your current terminal open with the step-by-step evaluator guide and copy-pasteable prompts right beside it. *(Prefer to run inline? Pass `--same-terminal`.)*
+
 **Automatic run versioning:** The first launch uses `v1`. Each subsequent `uv run nerd-bench --benchmark <agent>` automatically provisions a fresh, verified workspace (`v2`, `v3`, …) so earlier runs and artifacts are never overwritten.
 
-- Reopen an existing run without bumping the version: `uv run nerd-bench --benchmark <agent> --resume` *(or `--resume v1`)*
-- Inspect run history: `uv run nerd-bench runs` *(or `status`)*
+- Score a completed run with an AI evaluator: `uv run nerd-bench score` *(or `uv run nerd-bench score <run-id>`)*
+- Reopen an existing run workspace without creating a new version: `uv run nerd-bench --benchmark <agent> --run <run-id>` *(or `--run latest`)*
+- Inspect run history & recorded scores: `uv run nerd-bench runs` *(or `status`)*
 - Print the copy-paste prompts anytime: `uv run nerd-bench prompts`
 
 ## 4. Check the connection in a disposable chat
@@ -83,7 +87,7 @@ Call wcapi's get_freshness tool and show me the five table timestamps.
 
 - Confirm the agent makes a real tool call and **all five timestamps start with `2026-11-28`**.
 - If the dates differ or it asks for a server token, see [Troubleshooting](REPLAY.md#troubleshooting).
-- Once it passes, start a **fresh chat** in the same workspace (e.g. `/new` in Codex, `/clear` in Claude Code, or exit and run `uv run nerd-bench --benchmark <agent> --resume`). Only the next two prompts count.
+- Once it passes, start a **fresh chat** in the same workspace (e.g. `/new` in Codex, `/clear` in Claude Code). Only the next two prompts count.
 
 ## 5. Send the two prompts
 
@@ -94,11 +98,10 @@ Copy and send the entire block below *(you may omit the first line only if the e
 ```text
 We're looking at our Saturday market snapshot. Treat 28 November 2026 as today.
 
-let's dogfood our own mcp server. Come up with some challenging analysis, say modeling doctrine items that are seeing significantly higher market volume in the last week. Predicting doctrine items likely to run out of stock within three days, etc.
+let's try the wcmkt mcp server. Come up with some challenging analysis, say modeling doctrine items that are seeing significantly higher market volume in the last week. Predicting doctrine items likely to run out of stock within three days, etc.
 ```
 
-1. Wait for the finished analysis and save the reply.
-2. Score the **first 6 rows** of [SCORECARD.md](SCORECARD.md) before continuing.
+Wait for the finished analysis, then copy or save the reply so the AI scorer can grade it.
 
 ### Prompt 2 — Website
 
@@ -113,18 +116,33 @@ this is terrific. can you persist this as an artifact I can share with a friend?
 - **If asked about visibility** (and you approve public sharing): reply `"data isn't sensitive"`, and `"sure"` if asked whether anyone with the link can view it. Use a new site for each run.
 - **Prefer private or no publishing?** Accept a self-contained HTML file instead.
 
-## 6. Score and compare models
+## 6. Score with an AI evaluator
 
-Stop at the first complete website delivery and save the transcript.
+Stop at the first complete website delivery, then run:
 
-1. Open the hosted site as a separate viewer (e.g., incognito window), or open the downloaded HTML file offline.
-2. Test both **desktop and phone** widths and check any links or controls.
-3. Save the artifact outside the next run's workspace.
-4. Score the **last 4 rows** of [SCORECARD.md](SCORECARD.md), then total the analysis (`/12`) and website (`/8`) scores (`/20` total). Finish scoring before giving any feedback.
+```sh
+uv run nerd-bench score
+```
+
+*(Or target a specific run directly: `uv run nerd-bench score claude-v1`.)*
+
+The scorer will:
+
+1. **Auto-discover workspace artifacts** — detects HTML, Markdown, and supporting files the agent created inside `wcapi/` and runs deterministic checks (viewport meta, responsive CSS, external vs. self-contained offline assets).
+2. **Collect the analysis output** — read directly from your clipboard, load a saved transcript file, or paste in the terminal (and optionally fetch a hosted website URL).
+3. **Let you choose an evaluator model** — pick any installed CLI (`claude`, `codex`, `gemini`, `agy`, `opencode`) and optional `--model`, or export the blinded grading prompt (`--export-prompt`).
+4. **Grade & record results** — evaluates all 10 criteria blinded against [SCORECARD.md](SCORECARD.md) and the 28 November 2026 ground-truth checks, verifies the arithmetic (`/12` analysis + `/8` website = `/20` total), prints a full breakdown with evidence, and writes both `<run>/score.json` and `<run>/SCORECARD-RESULT.md`.
+
+*(You can still grade manually with [SCORECARD.md](SCORECARD.md) if you prefer.)*
 
 **To compare another model or re-run cleanly:**
 - Run `uv run nerd-bench --benchmark <agent>` again—it automatically creates the next version (`v2`, `v3`, …) with a clean workspace—or run `uv run nerd-bench setup` to add another agent.
-- Keep budgets and tool access comparable across runs, and record any limits on MCP calls, code execution, browser preview, image generation, or publishing on the scorecard *(a full analysis can take hundreds of MCP calls)*.
+- Run `uv run nerd-bench runs` to see all versioned runs alongside their recorded scores.
+- Keep budgets and tool access comparable across runs *(a full analysis can take hundreds of MCP calls)*.
+
+## Future features
+
+- **Result aggregation:** Aggregate recorded `score.json` files across versioned runs, agents, and tested models into side-by-side leaderboards, per-criterion breakdowns, multi-run averages/variance, inter-evaluator comparisons, and CSV/JSON/Markdown exports. Every scored run already writes a structured `score.json` manifest so existing runs will feed directly into aggregation once implemented.
 
 ---
 

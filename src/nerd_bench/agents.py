@@ -103,6 +103,7 @@ class LaunchPlan:
     cwd: Path
     env_overrides: dict[str, str]
     is_gui: bool
+    fresh_chat_hint: str
     notes: list[str]
 
 
@@ -287,63 +288,102 @@ def build_launch_plan(record: RunRecord) -> LaunchPlan:
             if exe
             else None
         )
-        notes.append(
-            "After the disposable connection check, run /clear in Claude Code "
-            f"(or exit and run 'uv run nerd-bench --benchmark {record.agent} --resume {record.version_tag}')."
+        return LaunchPlan(
+            argv=argv,
+            cwd=cwd,
+            env_overrides=env_overrides,
+            is_gui=False,
+            fresh_chat_hint="Type /clear in Claude Code and press Enter to start a fresh chat.",
+            notes=["Claude Code is running with --strict-mcp-config (only the local wcapi server is loaded)."],
         )
-        return LaunchPlan(argv=argv, cwd=cwd, env_overrides=env_overrides, is_gui=False, notes=notes)
 
     if record.kind == "codex":
         exe = shutil.which("codex")
         codex_home = str(record.extra.get("codex_home") or (Path(record.run_dir) / "codex-home"))
         env_overrides["CODEX_HOME"] = codex_home
-        notes.append("Sign in if prompted, trust the wcapi folder, and check /mcp.")
-        notes.append("After the disposable connection check, run /new for a fresh chat.")
         return LaunchPlan(
             argv=[exe] if exe else None,
             cwd=cwd,
             env_overrides=env_overrides,
             is_gui=False,
-            notes=notes,
+            fresh_chat_hint="Type /new in Codex and press Enter to start a fresh chat.",
+            notes=[
+                "Sign in if prompted, trust the wcapi folder, and run /mcp to verify 'wcapi' is connected.",
+            ],
         )
 
     if record.kind == "gemini":
         exe = shutil.which("gemini")
         argv = [exe, "--allowed-mcp-server-names", "wcapi"] if exe else None
-        notes.append("After the disposable connection check, start a fresh chat for Prompt 1.")
-        return LaunchPlan(argv=argv, cwd=cwd, env_overrides=env_overrides, is_gui=False, notes=notes)
+        return LaunchPlan(
+            argv=argv,
+            cwd=cwd,
+            env_overrides=env_overrides,
+            is_gui=False,
+            fresh_chat_hint="Type /clear in Gemini CLI and press Enter to start a fresh chat.",
+            notes=["Project .gemini/settings.json is restricted to the local 'wcapi' MCP server."],
+        )
 
     if record.kind == "agy":
         exe = shutil.which("agy")
         argv = [exe] if exe else None
-        notes.append("Workspace plugin .agents/plugins/wcapi exposes the local wcapi MCP tools.")
-        notes.append("After the disposable connection check, start a fresh chat for Prompt 1.")
-        return LaunchPlan(argv=argv, cwd=cwd, env_overrides=env_overrides, is_gui=False, notes=notes)
+        return LaunchPlan(
+            argv=argv,
+            cwd=cwd,
+            env_overrides=env_overrides,
+            is_gui=False,
+            fresh_chat_hint="Start a fresh conversation in Antigravity before sending Prompt 1.",
+            notes=["Workspace plugin .agents/plugins/wcapi exposes the local 'wcapi' MCP tools."],
+        )
 
     if record.kind == "opencode":
         exe = shutil.which("opencode")
         argv = [exe] if exe else None
-        notes.append("Project opencode.json connects the local wcapi MCP server.")
-        notes.append("After the disposable connection check, start a fresh session for Prompt 1.")
-        return LaunchPlan(argv=argv, cwd=cwd, env_overrides=env_overrides, is_gui=False, notes=notes)
+        return LaunchPlan(
+            argv=argv,
+            cwd=cwd,
+            env_overrides=env_overrides,
+            is_gui=False,
+            fresh_chat_hint="Start a fresh session in OpenCode before sending Prompt 1.",
+            notes=["Project opencode.json connects the local 'wcapi' MCP server."],
+        )
 
     if record.kind == "cursor":
         exe = shutil.which("cursor")
         argv = [exe, "--new-window", str(cwd)] if exe else None
         if not argv and sys.platform == "darwin" and Path("/Applications/Cursor.app").exists():
             argv = ["open", "-na", "Cursor", "--args", "--new-window", str(cwd)]
-        notes.append("Enable the workspace 'wcapi' MCP server in Cursor if prompted.")
-        return LaunchPlan(argv=argv, cwd=cwd, env_overrides=env_overrides, is_gui=True, notes=notes)
+        return LaunchPlan(
+            argv=argv,
+            cwd=cwd,
+            env_overrides=env_overrides,
+            is_gui=True,
+            fresh_chat_hint="Open a new chat tab in Cursor before sending Prompt 1.",
+            notes=["Enable the workspace 'wcapi' MCP server in Cursor if prompted."],
+        )
 
     if record.kind == "vscode":
         exe = shutil.which("code")
         argv = [exe, "--new-window", str(cwd)] if exe else None
         if not argv and sys.platform == "darwin" and Path("/Applications/Visual Studio Code.app").exists():
             argv = ["open", "-na", "Visual Studio Code", "--args", "--new-window", str(cwd)]
-        notes.append("Start the 'wcapi' server from .vscode/mcp.json if VS Code prompts you.")
-        return LaunchPlan(argv=argv, cwd=cwd, env_overrides=env_overrides, is_gui=True, notes=notes)
+        return LaunchPlan(
+            argv=argv,
+            cwd=cwd,
+            env_overrides=env_overrides,
+            is_gui=True,
+            fresh_chat_hint="Open a fresh chat in VS Code before sending Prompt 1.",
+            notes=["Start the 'wcapi' server from .vscode/mcp.json if VS Code prompts you."],
+        )
 
     argv = shlex.split(record.launch_command) if record.launch_command else None
     notes.append(f"Open only {record.workspace_dir} as the agent's workspace.")
     notes.append(f"Import MCP config from {record.mcp_config} (stdio transport, server name 'wcapi').")
-    return LaunchPlan(argv=argv, cwd=cwd, env_overrides=env_overrides, is_gui=False, notes=notes)
+    return LaunchPlan(
+        argv=argv,
+        cwd=cwd,
+        env_overrides=env_overrides,
+        is_gui=False,
+        fresh_chat_hint=f"Start a fresh chat in {record.display_name} before sending Prompt 1.",
+        notes=notes,
+    )

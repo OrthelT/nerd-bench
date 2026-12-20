@@ -42,6 +42,31 @@ def slugify(name: str) -> str:
 
 
 @dataclass
+class RunScoreSummary:
+    """Compact score summary persisted on a RunRecord for quick status & history."""
+
+    analysis_score: int
+    website_score: int
+    total_score: int
+    evaluator: str
+    evaluator_model: str | None = None
+    scored_at: str = field(default_factory=utc_now)
+    score_file: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> RunScoreSummary:
+        return cls(
+            analysis_score=int(data["analysis_score"]),
+            website_score=int(data["website_score"]),
+            total_score=int(data["total_score"]),
+            evaluator=data.get("evaluator", "unknown"),
+            evaluator_model=data.get("evaluator_model"),
+            scored_at=data.get("scored_at", ""),
+            score_file=data.get("score_file"),
+        )
+
+
+@dataclass
 class RunRecord:
     """A single versioned benchmark run for a coding agent."""
 
@@ -56,10 +81,12 @@ class RunRecord:
     mcp_config: str
     benchmark_version: str = __version__
     snapshot_date: str = SNAPSHOT_DATE
+    model_tested: str | None = None
     launch_command: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=utc_now)
     launched_at: str | None = None
+    score: RunScoreSummary | None = None
 
     @property
     def version_tag(self) -> str:
@@ -77,6 +104,8 @@ class RunRecord:
     def status_label(self) -> str:
         if not self.is_valid:
             return "missing"
+        if self.score is not None:
+            return f"scored ({self.score.total_score}/20)"
         return "launched" if self.is_used else "ready"
 
     def write_manifest(self) -> Path:
@@ -96,6 +125,8 @@ class RunRecord:
     def from_dict(cls, data: dict[str, Any]) -> RunRecord:
         version = int(data.get("version", 1))
         agent = data["agent"]
+        raw_score = data.get("score")
+        score = RunScoreSummary.from_dict(raw_score) if isinstance(raw_score, dict) else None
         return cls(
             version=version,
             run_id=data.get("run_id", f"{agent}-v{version}"),
@@ -108,10 +139,12 @@ class RunRecord:
             mcp_config=data["mcp_config"],
             benchmark_version=data.get("benchmark_version", __version__),
             snapshot_date=data.get("snapshot_date", SNAPSHOT_DATE),
+            model_tested=data.get("model_tested"),
             launch_command=data.get("launch_command"),
             extra=dict(data.get("extra", {})),
             created_at=data.get("created_at", ""),
             launched_at=data.get("launched_at"),
+            score=score,
         )
 
 
@@ -177,6 +210,17 @@ class BenchConfig:
 
     runs_dir: str = field(default_factory=lambda: str(default_runs_dir()))
     agents: dict[str, AgentProfile] = field(default_factory=dict)
+    default_evaluator: str | None = None
+    default_evaluator_model: str | None = None
+
+    def find_run_by_id(self, run_id: str) -> RunRecord | None:
+        """Find a run across all agents by run_id (e.g. 'claude-v1')."""
+        needle = run_id.strip().lower()
+        for profile in self.agents.values():
+            for run in profile.runs:
+                if run.run_id.lower() == needle:
+                    return run
+        return None
 
     def get_profile(self, query: str) -> AgentProfile | None:
         """Look up a configured agent profile by key, slug, display name, or kind."""
@@ -246,6 +290,8 @@ def load_config() -> BenchConfig:
     return BenchConfig(
         runs_dir=raw.get("runs_dir", str(default_runs_dir())),
         agents=agents,
+        default_evaluator=raw.get("default_evaluator"),
+        default_evaluator_model=raw.get("default_evaluator_model"),
     )
 
 
@@ -255,6 +301,8 @@ def save_config(cfg: BenchConfig) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "runs_dir": cfg.runs_dir,
+        "default_evaluator": cfg.default_evaluator,
+        "default_evaluator_model": cfg.default_evaluator_model,
         "agents": {k: asdict(v) for k, v in cfg.agents.items()},
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")

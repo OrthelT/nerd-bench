@@ -29,7 +29,7 @@ CONNECTION_CHECK_PROMPT = (
 PROMPT_1 = (
     "We're looking at our Saturday market snapshot. Treat 28 November 2026 as today.\n"
     "\n"
-    "let's dogfood our own mcp server. Come up with some challenging analysis, "
+    "let's try the wcmkt mcp server. Come up with some challenging analysis, "
     "say modeling doctrine items that are seeing significantly higher market volume "
     "in the last week. Predicting doctrine items likely to run out of stock within "
     "three days, etc."
@@ -295,26 +295,172 @@ def single_select(
 
 def print_prompts(console: Console) -> None:
     """Print the benchmark prompts without side borders so they copy cleanly."""
+    print_benchmark_walkthrough(console)
+
+
+def print_benchmark_walkthrough(
+    console: Console,
+    *,
+    display_name: str | None = None,
+    agent_key: str | None = None,
+    run_id: str | None = None,
+    fresh_chat_hint: str = "Start a fresh chat in the agent window before sending Prompt 1.",
+    startup_notes: Sequence[str] = (),
+) -> None:
+    """Print explicit step-by-step instructions to follow in the agent window.
+
+    Prompts are printed without box borders so users can drag-select and copy
+    cleanly into the separate agent window.
+    """
+    window_label = f"the {display_name} window" if display_name else "the agent window"
+    target_label = display_name or "the agent"
     console.print()
-    console.print(Rule("[bold cyan]1. Disposable connection check[/bold cyan]", align="left"))
+    console.print(
+        f"[bold white]What to do next in {window_label}[/bold white] "
+        "[dim](keep this terminal open while you evaluate)[/dim]"
+    )
+    if startup_notes:
+        for note in startup_notes:
+            console.print(f"  [yellow]•[/yellow] {note}")
+
+    console.print()
+    console.print(
+        Rule(
+            "[bold cyan]Step 1 · Check the connection (disposable chat)[/bold cyan]",
+            align="left",
+        )
+    )
+    console.print(f"[bold]a)[/bold] Paste and send this in {target_label}:\n")
     console.print(CONNECTION_CHECK_PROMPT, markup=False)
+    console.print()
     console.print(
-        "[dim]Verify a real tool call and that all 5 timestamps start with 2026-11-28, "
-        "then open a fresh chat.[/dim]"
+        "[bold]b)[/bold] Confirm it makes a real [cyan]wcapi[/cyan] tool call and "
+        "[bold]all 5 timestamps start with 2026-11-28[/bold]."
+    )
+    console.print(
+        f"[bold]c)[/bold] Start a fresh chat before continuing: [cyan]{fresh_chat_hint}[/cyan]"
     )
 
     console.print()
-    console.print(Rule("[bold cyan]2. Prompt 1 — Analysis[/bold cyan]", align="left"))
+    console.print(
+        Rule(
+            "[bold cyan]Step 2 · Send Prompt 1 (Analysis)[/bold cyan]",
+            align="left",
+        )
+    )
+    console.print(f"[bold]a)[/bold] In the [bold]fresh chat[/bold], paste and send:\n")
     console.print(PROMPT_1, markup=False)
+    console.print()
     console.print(
-        "[dim]Score rows 1–6 of SCORECARD.md before sending Prompt 2 in the same chat.[/dim]"
+        "[bold]b)[/bold] Wait for the finished analysis, then copy or save the reply so the "
+        "AI scorer can grade it."
     )
 
     console.print()
-    console.print(Rule("[bold cyan]3. Prompt 2 — Website[/bold cyan]", align="left"))
-    console.print(PROMPT_2, markup=False)
     console.print(
-        "[dim]Do not steer the design. If asked about public sharing: "
-        "\"data isn't sensitive\" / \"sure\" (or accept standalone HTML).[/dim]"
+        Rule(
+            "[bold cyan]Step 3 · Send Prompt 2 (Website) in the same chat[/bold cyan]",
+            align="left",
+        )
     )
+    console.print("[bold]a)[/bold] Still in the [bold]same chat[/bold], paste and send:\n")
+    console.print(PROMPT_2, markup=False)
     console.print()
+    console.print(
+        "[bold]b)[/bold] [bold]Do not steer the agent[/bold] (no design hints, methods, items, or screenshots)."
+    )
+    console.print(
+        '[bold]c)[/bold] If asked about public visibility and you approve: reply '
+        '[cyan]"data isn\'t sensitive"[/cyan], then [cyan]"sure"[/cyan] if asked whether anyone '
+        "with the link can view it. Otherwise accept a standalone HTML file."
+    )
+
+    console.print()
+    console.print(
+        Rule(
+            "[bold cyan]Step 4 · Score the run with an AI evaluator[/bold cyan]",
+            align="left",
+        )
+    )
+    score_cmd = f"uv run nerd-bench score {run_id}" if run_id else "uv run nerd-bench score"
+    console.print(
+        "[bold]a)[/bold] Stop at the first complete website delivery."
+    )
+    console.print(
+        f"[bold]b)[/bold] Run [bold green]{score_cmd}[/bold green] to pick an evaluator model, "
+        "auto-collect workspace artifacts, grade against [cyan]SCORECARD.md[/cyan], and record "
+        "[cyan]score.json[/cyan]."
+    )
+    console.print(
+        "[bold]c)[/bold] [dim](Optional: inspect the website at desktop & phone widths or review "
+        "SCORECARD-RESULT.md after scoring.)[/dim]"
+    )
+
+    if agent_key and run_id:
+        console.print()
+        console.print(
+            f"[dim]Next run (auto-versions): [bold]uv run nerd-bench --benchmark {agent_key}[/bold]  ·  "
+            f"Reopen this workspace: [bold]uv run nerd-bench --benchmark {agent_key} --run {run_id}[/bold][/dim]"
+        )
+    console.print()
+
+
+def print_score_result(console: Console, result: object, score_json: object, score_md: object) -> None:
+    """Render a structured AI evaluation scorecard nicely in the terminal."""
+    from .scorer import ScoreResult
+
+    assert isinstance(result, ScoreResult)
+    eval_label = (
+        f"{result.evaluator} ({result.evaluator_model})"
+        if result.evaluator_model
+        else result.evaluator
+    )
+    tested_label = (
+        f"{result.display_name} ({result.model_tested})"
+        if result.model_tested
+        else result.display_name
+    )
+
+    header_table = Table(show_header=False, box=None, padding=(0, 1))
+    header_table.add_column("Field", style="bold cyan", width=14)
+    header_table.add_column("Value")
+    header_table.add_row("Run ID", f"[bold white]{result.run_id}[/bold white]")
+    header_table.add_row("Evaluated", tested_label)
+    header_table.add_row("Evaluator", eval_label)
+    header_table.add_row(
+        "Score",
+        f"Analysis [bold]{result.analysis_score}/12[/bold]  ·  "
+        f"Website [bold]{result.website_score}/8[/bold]  ·  "
+        f"Total [bold bright_green]{result.total_score}/20[/bold bright_green]",
+    )
+    if result.flags:
+        header_table.add_row("Flags", f"[yellow]{', '.join(result.flags)}[/yellow]")
+
+    console.print()
+    console.print(Panel(header_table, title="[bold]Evaluation Summary[/bold]", title_align="left", border_style="green"))
+
+    table = Table(border_style="cyan", show_lines=True)
+    table.add_column("Section", style="dim", width=9)
+    table.add_column("Criterion", style="bold white", width=18)
+    table.add_column("Score", justify="center", width=7)
+    table.add_column("Evidence & Rationale")
+
+    for item in result.criteria:
+        if item.score == 2:
+            score_str = "[bold green]2/2[/bold green]"
+        elif item.score == 1:
+            score_str = "[bold yellow]1/2[/bold yellow]"
+        else:
+            score_str = "[bold red]0/2[/bold red]"
+        detail = item.evidence
+        if item.rationale:
+            detail = f"{detail}\n[dim]{item.rationale}[/dim]" if detail else f"[dim]{item.rationale}[/dim]"
+        table.add_row(item.section.title(), item.label, score_str, detail)
+
+    console.print(table)
+    if result.summary:
+        console.print(
+            Panel(result.summary, title="[bold]Judge Summary[/bold]", title_align="left", border_style="dim")
+        )
+    console.print(f"[dim]Recorded JSON:     {score_json}[/dim]")
+    console.print(f"[dim]Recorded Markdown: {score_md}[/dim]\n")

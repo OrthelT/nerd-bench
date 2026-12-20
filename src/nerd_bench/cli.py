@@ -31,11 +31,27 @@ from .config import (
     slugify,
 )
 from .env import find_repo_root, prepare_run, validate_runs_dir, verify_run
+from .scorer import (
+    EVALUATORS_BY_KEY,
+    DiscoveredArtifact,
+    build_evaluator_prompt,
+    detect_evaluators,
+    discover_workspace_artifacts,
+    fetch_url_html,
+    load_scorecard_rubric,
+    parse_and_validate_score,
+    read_clipboard,
+    run_evaluator_cli,
+    save_score_outputs,
+)
+from .terminal import launch_in_new_terminal
 from .ui import (
     MenuItem,
     multi_select,
     print_banner,
+    print_benchmark_walkthrough,
     print_prompts,
+    print_score_result,
     single_select,
 )
 
@@ -295,7 +311,7 @@ def run_setup(console: Console, runs_dir_arg: str | None = None) -> int:
     console.print(f"[dim]Config saved to {saved_path}[/dim]")
     console.print(
         "[dim]Subsequent [bold]--benchmark <agent>[/bold] runs automatically increment versions "
-        "(v1 → v2 → v3…). Use [bold]--resume[/bold] to reopen an existing run.[/dim]\n"
+        "(v1 → v2 → v3…). Use [bold]--run <run-id>[/bold] to reopen an existing workspace.[/dim]\n"
     )
     return 0
 
@@ -306,7 +322,7 @@ def _resolve_run_for_benchmark(
     agent_query: str,
     *,
     fresh: bool,
-    resume: str | None,
+    reopen_run: str | None,
 ) -> RunRecord | None:
     """Resolve which versioned run to launch, auto-versioning when prior runs were used."""
     repo_root = find_repo_root()
@@ -314,16 +330,16 @@ def _resolve_run_for_benchmark(
     runs_dir.mkdir(parents=True, exist_ok=True)
     profile = cfg.get_profile(agent_query)
 
-    if resume is not None:
+    if reopen_run is not None:
         if profile is None or not profile.runs:
-            console.print(f"[yellow]No existing runs found for '{agent_query}' to resume.[/yellow]")
+            console.print(f"[yellow]No existing runs found for '{agent_query}' to reopen.[/yellow]")
             return None
-        target = profile.latest_run if resume == "latest" else profile.get_run(resume)
+        target = profile.latest_run if reopen_run == "latest" else profile.get_run(reopen_run)
         if target is None:
-            available = ", ".join(r.version_tag for r in profile.runs)
+            available = ", ".join(r.run_id for r in profile.runs)
             console.print(
-                f"[yellow]Run '{resume}' not found for {profile.display_name}.[/yellow] "
-                f"Available versions: [cyan]{available}[/cyan]"
+                f"[yellow]Run '{reopen_run}' not found for {profile.display_name}.[/yellow] "
+                f"Available runs: [cyan]{available}[/cyan]"
             )
             return None
         if not target.is_valid:
@@ -420,11 +436,12 @@ def run_benchmark(
     agent_query: str,
     *,
     fresh: bool = False,
-    resume: str | None = None,
+    reopen_run: str | None = None,
+    same_terminal: bool = False,
     skip_pause: bool = False,
     no_launch: bool = False,
 ) -> int:
-    """Launch a versioned benchmark session for a configured agent."""
+    """Launch a versioned benchmark session in a separate window with evaluator guide."""
     cfg = load_config()
     try:
         record = _resolve_run_for_benchmark(
@@ -432,7 +449,7 @@ def run_benchmark(
             cfg,
             agent_query,
             fresh=fresh,
-            resume=resume,
+            reopen_run=reopen_run,
         )
     except Exception as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
@@ -442,7 +459,7 @@ def run_benchmark(
         return 1
 
     plan = build_launch_plan(record)
-    mode_tag = "Resuming" if resume is not None else "Benchmark"
+    mode_tag = "Reopening" if reopen_run is not None else "Benchmark"
     print_banner(console, f"{mode_tag} · {record.display_name} ({record.run_id})")
 
     info_table = Table(show_header=False, box=None, padding=(0, 1))
@@ -462,12 +479,19 @@ def run_benchmark(
         info_table.add_row(k, f"[dim]{v}[/dim]")
 
     console.print(Panel(info_table, border_style="cyan", padding=(0, 2)))
-    for note in plan.notes:
-        console.print(f"  [dim]• {note}[/dim]")
 
-    print_prompts(console)
+    def _show_guide() -> None:
+        print_benchmark_walkthrough(
+            console,
+            display_name=record.display_name,
+            agent_key=record.agent,
+            run_id=record.run_id,
+            fresh_chat_hint=plan.fresh_chat_hint,
+            startup_notes=plan.notes,
+        )
 
     if no_launch:
+        _show_guide()
         return 0
 
     if not plan.argv:
@@ -484,10 +508,11 @@ def run_benchmark(
         record.mark_launched()
         save_config(cfg)
         console.print(
-            f"[bold green]Ready ({record.run_id}).[/bold green] "
-            f"Open [cyan]{record.workspace_dir}[/cyan] in [bold]{record.display_name}[/bold] "
-            "and follow the 3 steps above.\n"
+            f"[bold green]✓ Ready ({record.run_id}).[/bold green] "
+            f"Open [cyan]{record.workspace_dir}[/cyan] in [bold]{record.display_name}[/bold], "
+            "then follow the steps below:"
         )
+        _show_guide()
         return 0
 
     env = os.environ.copy()
@@ -496,14 +521,62 @@ def run_benchmark(
     if plan.is_gui:
         record.mark_launched()
         save_config(cfg)
-        console.print(f"[cyan]Opening {record.display_name} ({record.run_id})…[/cyan]")
-        subprocess.Popen(plan.argv, cwd=plan.cwd, env=env)
+        subprocess.Popen(
+            plan.argv,
+            cwd=plan.cwd,
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        console.print(
+            f"[bold green]✓ Opened {record.display_name} ({record.run_id}) in a new window.[/bold green] "
+            "Follow the steps below while keeping this terminal open:"
+        )
+        _show_guide()
         return 0
 
+    if not same_terminal:
+        title = f"nerd-bench · {record.display_name} ({record.run_id})"
+        result = launch_in_new_terminal(
+            run_dir=Path(record.run_dir),
+            argv=plan.argv,
+            cwd=plan.cwd,
+            env_overrides=plan.env_overrides,
+            title=title,
+        )
+        if result.launched:
+            record.mark_launched()
+            save_config(cfg)
+            console.print(
+                f"[bold green]✓ Launched {record.display_name} ({record.run_id}) "
+                f"in a new terminal window[/bold green] [dim]({result.terminal_name})[/dim]."
+            )
+            _show_guide()
+            return 0
+
+        # Could not open a separate terminal automatically (e.g. headless SSH without tmux)
+        record.mark_launched()
+        save_config(cfg)
+        console.print(
+            f"[bold yellow]! Could not open a new terminal window automatically[/bold yellow] "
+            f"[dim]({result.error})[/dim]"
+        )
+        console.print(
+            f"  Open a [bold]second terminal[/bold] and run:\n\n"
+            f"  [bold green]bash {result.script_path}[/bold green]\n\n"
+            "  [dim](Or re-run with --same-terminal to run inside this window.)[/dim]"
+        )
+        _show_guide()
+        return 0
+
+    # Explicit --same-terminal mode
+    _show_guide()
     if not skip_pause and sys.stdin.isatty():
         try:
             Prompt.ask(
-                f"[bold cyan]Press Enter to launch {record.display_name} ({record.run_id})[/bold cyan] "
+                f"[bold cyan]Press Enter to launch {record.display_name} ({record.run_id}) here[/bold cyan] "
                 "[dim](Ctrl+C to cancel)[/dim]",
                 default="",
                 show_default=False,
@@ -545,18 +618,27 @@ def run_status(console: Console) -> int:
         table.add_column("Run ID", style="bold cyan")
         table.add_column("Agent", style="bold white")
         table.add_column("Status")
+        table.add_column("Score", justify="right")
         table.add_column("Timestamp (UTC)", style="dim")
         table.add_column("Workspace", style="dim")
         for run in all_runs:
-            label = run.status_label
-            if label == "ready":
-                state = "[green]ready[/green]"
-            elif label == "launched":
+            if not run.is_valid:
+                state = "[red]missing[/red]"
+            elif run.score is not None:
+                state = "[green]scored[/green]"
+            elif run.is_used:
                 state = "[cyan]launched[/cyan]"
             else:
-                state = "[red]missing[/red]"
-            stamp = run.launched_at or run.created_at
-            table.add_row(run.run_id, run.display_name, state, stamp, run.workspace_dir)
+                state = "[yellow]ready[/yellow]"
+            if run.score is not None:
+                score_text = (
+                    f"[bold green]{run.score.total_score}/20[/bold green] "
+                    f"[dim]({run.score.analysis_score}+{run.score.website_score})[/dim]"
+                )
+            else:
+                score_text = "[dim]—[/dim]"
+            stamp = (run.score.scored_at if run.score else None) or run.launched_at or run.created_at
+            table.add_row(run.run_id, run.display_name, state, score_text, stamp, run.workspace_dir)
         console.print(table)
     else:
         console.print(
@@ -576,8 +658,392 @@ def run_status(console: Console) -> int:
     return 0
 
 
-def _resume_menu(console: Console, cfg: BenchConfig) -> int:
-    """Let the user choose a specific past run version to reopen."""
+def _pick_run_to_score(console: Console, cfg: BenchConfig, run_ref: str | None) -> RunRecord | None:
+    """Resolve a target RunRecord from a CLI argument or interactive menu."""
+    if run_ref:
+        found = cfg.find_run_by_id(run_ref)
+        if found:
+            return found
+        profile = cfg.get_profile(run_ref)
+        if profile and profile.latest_run:
+            return profile.latest_run
+        console.print(f"[yellow]No run found matching '{run_ref}'.[/yellow]")
+        return None
+
+    all_runs: list[RunRecord] = [
+        run
+        for key in sorted(cfg.agents)
+        for run in reversed(cfg.agents[key].runs)
+    ]
+    if not all_runs:
+        console.print(
+            "[yellow]No runs found yet.[/yellow] Run [bold cyan]uv run nerd-bench setup[/bold cyan] first."
+        )
+        return None
+
+    # Put unscored launched runs first so the run you just finished is at the top
+    all_runs.sort(
+        key=lambda r: (
+            0 if (r.is_used and r.score is None) else (1 if r.score is None else 2),
+            -(r.version),
+        )
+    )
+    items = [
+        MenuItem(
+            value=run.run_id,
+            label=f"{run.run_id}  ({run.display_name})",
+            detail=f"{run.status_label} · {run.launched_at or run.created_at}",
+        )
+        for run in all_runs
+    ]
+    items.append(MenuItem(value="cancel", label="Cancel"))
+    choice = single_select(console, "Select a benchmark run to score", items)
+    if not choice or choice == "cancel":
+        return None
+    return cfg.find_run_by_id(choice)
+
+
+def _read_multiline_paste(console: Console) -> str:
+    """Read pasted multi-line text until a line containing only END (or EOF)."""
+    console.print(
+        "[dim]Paste the agent's analysis/transcript below, then type [bold]END[/bold] "
+        "on a new line (or press Ctrl+D):[/dim]"
+    )
+    lines: list[str] = []
+    while True:
+        try:
+            line = input()
+        except EOFError:
+            break
+        if line.strip() == "END":
+            break
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
+def _capture_analysis_text(
+    console: Console,
+    run: RunRecord,
+    *,
+    analysis_path_arg: str | None,
+    text_artifacts: list[DiscoveredArtifact],
+) -> str | None:
+    """Collect the agent's Prompt 1 analysis text via file, clipboard, or paste."""
+    saved_path = Path(run.run_dir) / "outputs" / "analysis.md"
+
+    if analysis_path_arg:
+        path = Path(analysis_path_arg).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"Analysis file not found: {path}")
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+        saved_path.parent.mkdir(parents=True, exist_ok=True)
+        saved_path.write_text(text + "\n", encoding="utf-8")
+        return text
+
+    options: list[MenuItem] = []
+    if saved_path.is_file() and saved_path.stat().st_size > 0:
+        options.append(
+            MenuItem(
+                value="saved",
+                label="Use previously captured analysis",
+                detail=f"{saved_path} ({saved_path.stat().st_size:,} bytes)",
+            )
+        )
+
+    clip_text = read_clipboard()
+    if clip_text:
+        line_count = clip_text.count("\n") + 1
+        options.append(
+            MenuItem(
+                value="clipboard",
+                label="Read analysis from clipboard",
+                detail=f"{len(clip_text):,} chars · {line_count} lines detected",
+            )
+        )
+
+    for art in text_artifacts[:5]:
+        options.append(
+            MenuItem(
+                value=f"artifact:{art.abs_path}",
+                label=f"Use workspace file: {art.rel_path}",
+                detail=f"{art.size_bytes:,} bytes",
+            )
+        )
+
+    options.append(
+        MenuItem(value="file", label="Load from a file path…", detail="Markdown or text transcript")
+    )
+    options.append(
+        MenuItem(value="paste", label="Paste directly in terminal…", detail="End with a line containing END")
+    )
+    options.append(
+        MenuItem(value="skip", label="Skip separate transcript", detail="Grade website/workspace artifacts only")
+    )
+
+    choice = single_select(console, "How would you like to provide the Prompt 1 analysis?", options)
+    if not choice or choice == "skip":
+        return None
+    if choice == "saved":
+        return saved_path.read_text(encoding="utf-8", errors="replace").strip()
+    if choice == "clipboard" and clip_text:
+        saved_path.parent.mkdir(parents=True, exist_ok=True)
+        saved_path.write_text(clip_text.strip() + "\n", encoding="utf-8")
+        return clip_text.strip()
+    if choice.startswith("artifact:"):
+        p = Path(choice.split(":", 1)[1])
+        return p.read_text(encoding="utf-8", errors="replace").strip()
+    if choice == "file":
+        raw = Prompt.ask("[bold]Path to analysis/transcript file[/bold]", console=console).strip()
+        if not raw:
+            return None
+        p = Path(raw).expanduser()
+        if not p.is_file():
+            console.print(f"[red]File not found: {p}[/red]")
+            return None
+        text = p.read_text(encoding="utf-8", errors="replace").strip()
+        saved_path.parent.mkdir(parents=True, exist_ok=True)
+        saved_path.write_text(text + "\n", encoding="utf-8")
+        return text
+    if choice == "paste":
+        text = _read_multiline_paste(console)
+        if text:
+            saved_path.parent.mkdir(parents=True, exist_ok=True)
+            saved_path.write_text(text + "\n", encoding="utf-8")
+        return text or None
+    return None
+
+
+def run_score(
+    console: Console,
+    *,
+    run_ref: str | None = None,
+    evaluator_arg: str | None = None,
+    evaluator_model_arg: str | None = None,
+    tested_model_arg: str | None = None,
+    analysis_path_arg: str | None = None,
+    website_path_arg: str | None = None,
+    website_url_arg: str | None = None,
+    export_prompt_only: bool = False,
+) -> int:
+    """Evaluate a benchmark run using a user-chosen AI evaluator model and record the score."""
+    print_banner(console, "AI Evaluator")
+
+    try:
+        repo_root = find_repo_root()
+        scorecard_text = load_scorecard_rubric(repo_root)
+    except RuntimeError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        return 1
+
+    cfg = load_config()
+    run = _pick_run_to_score(console, cfg, run_ref)
+    if not run:
+        return 1
+
+    console.print(
+        f"[bold]Scoring run:[/bold] [cyan]{run.run_id}[/cyan] "
+        f"[dim]({run.display_name} · {run.workspace_dir})[/dim]"
+    )
+
+    # 1. Discover agent-created artifacts in workspace
+    discovered = discover_workspace_artifacts(run)
+    html_artifacts = [a for a in discovered if a.kind == "html"]
+    text_artifacts = [a for a in discovered if a.kind == "text"]
+    other_artifacts = [a for a in discovered if a.kind == "asset"]
+
+    if discovered:
+        art_table = Table(title="Discovered workspace artifacts", border_style="dim", title_justify="left")
+        art_table.add_column("File", style="cyan")
+        art_table.add_column("Type", style="white")
+        art_table.add_column("Size", justify="right", style="dim")
+        for art in discovered[:15]:
+            art_table.add_row(art.rel_path, art.kind, f"{art.size_bytes:,} B")
+        console.print()
+        console.print(art_table)
+    else:
+        console.print("[dim]No new files detected inside wcapi/ workspace.[/dim]")
+
+    # 2. Capture Prompt 1 analysis / transcript
+    console.print()
+    try:
+        analysis_text = _capture_analysis_text(
+            console,
+            run,
+            analysis_path_arg=analysis_path_arg,
+            text_artifacts=text_artifacts,
+        )
+    except FileNotFoundError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        return 1
+
+    # 3. Collect website HTML files and optional hosted URL
+    website_files: list[tuple[str, str]] = []
+    artifacts_evaluated: list[str] = []
+    for art in html_artifacts[:4]:
+        website_files.append((art.rel_path, art.abs_path.read_text(encoding="utf-8", errors="replace")))
+        artifacts_evaluated.append(art.rel_path)
+
+    if website_path_arg:
+        wp = Path(website_path_arg).expanduser()
+        if not wp.is_file():
+            console.print(f"[bold red]Website file not found:[/bold red] {wp}")
+            return 1
+        website_files.append((wp.name, wp.read_text(encoding="utf-8", errors="replace")))
+        artifacts_evaluated.append(str(wp))
+
+    non_interactive = bool(evaluator_arg and analysis_path_arg)
+    website_url = website_url_arg
+    if website_url is None and not website_path_arg and not non_interactive and sys.stdin.isatty():
+        prompt_label = (
+            "[bold]Hosted website URL or extra HTML file[/bold] "
+            "[dim](Enter to use discovered files)[/dim]"
+            if website_files
+            else "[bold]Hosted website URL or path to HTML file[/bold] "
+            "[dim](Enter if no website was delivered)[/dim]"
+        )
+        extra_site = Prompt.ask(prompt_label, default="", console=console).strip()
+        if extra_site:
+            if extra_site.startswith(("http://", "https://")):
+                website_url = extra_site
+            else:
+                ep = Path(extra_site).expanduser()
+                if ep.is_file():
+                    website_files.append((ep.name, ep.read_text(encoding="utf-8", errors="replace")))
+                    artifacts_evaluated.append(str(ep))
+                else:
+                    console.print(f"[yellow]Path not found ({ep}); ignoring.[/yellow]")
+
+    fetched_url_html: str | None = None
+    if website_url:
+        with console.status(f"[cyan]Fetching {website_url}…[/cyan]", spinner="dots"):
+            fetched_url_html, fetch_err = fetch_url_html(website_url)
+        if fetch_err:
+            console.print(f"[yellow]Could not fetch {website_url}: {fetch_err}[/yellow]")
+        else:
+            artifacts_evaluated.append(website_url)
+
+    # 4. Optional label for the model that was tested
+    if tested_model_arg is not None:
+        run.model_tested = tested_model_arg.strip() or None
+    elif sys.stdin.isatty():
+        tested = Prompt.ask(
+            f"[bold]Model tested in {run.run_id}[/bold] "
+            "[dim](optional label for records, e.g. claude-sonnet-4-6)[/dim]",
+            default=run.model_tested or "",
+            console=console,
+        ).strip()
+        if tested:
+            run.model_tested = tested
+
+    # 5. Build blinded evaluator prompt
+    prompt = build_evaluator_prompt(
+        scorecard_text=scorecard_text,
+        analysis_text=analysis_text,
+        website_files=website_files,
+        website_url=website_url,
+        fetched_url_html=fetched_url_html,
+        other_artifacts=other_artifacts,
+    )
+
+    if export_prompt_only:
+        out_prompt = Path(run.run_dir) / "eval-prompt.md"
+        out_prompt.write_text(prompt, encoding="utf-8")
+        console.print(f"\n[bold green]✓ Exported blinded grading prompt to:[/bold green] [cyan]{out_prompt}[/cyan]\n")
+        return 0
+
+    # 6. Choose evaluator CLI & optional model
+    evaluator_key = evaluator_arg
+    evaluator_model = evaluator_model_arg
+
+    if not evaluator_key:
+        detected = detect_evaluators()
+        eval_items: list[MenuItem] = []
+        for det in detected:
+            same_note = " · same family as tested agent" if det.spec.key == run.kind else ""
+            default_note = " · last used" if det.spec.key == cfg.default_evaluator else ""
+            eval_items.append(
+                MenuItem(
+                    value=det.spec.key,
+                    label=det.spec.display_name,
+                    detail=f"({det.spec.key}){default_note}{same_note}",
+                )
+            )
+        eval_items.append(
+            MenuItem(
+                value="__export__",
+                label="Export grading prompt only",
+                detail="Save blinded eval-prompt.md to grade manually anywhere",
+            )
+        )
+        console.print()
+        choice = single_select(console, "Choose an evaluator model / CLI", eval_items)
+        if not choice:
+            console.print("[dim]Scoring canceled.[/dim]")
+            return 130
+        if choice == "__export__":
+            out_prompt = Path(run.run_dir) / "eval-prompt.md"
+            out_prompt.write_text(prompt, encoding="utf-8")
+            console.print(
+                f"\n[bold green]✓ Exported blinded grading prompt to:[/bold green] [cyan]{out_prompt}[/cyan]\n"
+            )
+            return 0
+        evaluator_key = choice
+
+    if evaluator_model is None and evaluator_key in EVALUATORS_BY_KEY and sys.stdin.isatty():
+        spec = EVALUATORS_BY_KEY[evaluator_key]
+        default_m = cfg.default_evaluator_model if cfg.default_evaluator == evaluator_key else ""
+        chosen_model = Prompt.ask(
+            f"[bold]Evaluator model for {spec.display_name}[/bold] "
+            f"[dim](Enter for default · {spec.model_hint})[/dim]",
+            default=default_m or "",
+            console=console,
+        ).strip()
+        evaluator_model = chosen_model or None
+
+    # 7. Run AI evaluator & record structured score
+    eval_display = (
+        EVALUATORS_BY_KEY[evaluator_key].display_name
+        if evaluator_key in EVALUATORS_BY_KEY
+        else evaluator_key
+    )
+    model_suffix = f" ({evaluator_model})" if evaluator_model else ""
+    console.print()
+    try:
+        with console.status(
+            f"[cyan]Evaluating [bold]{run.run_id}[/bold] with {eval_display}{model_suffix}…[/cyan]",
+            spinner="dots",
+        ):
+            raw_output = run_evaluator_cli(
+                evaluator_key=evaluator_key,
+                prompt=prompt,
+                model=evaluator_model,
+            )
+        result = parse_and_validate_score(
+            raw_output,
+            run=run,
+            evaluator=evaluator_key,
+            evaluator_model=evaluator_model,
+            artifacts_evaluated=artifacts_evaluated,
+            website_url=website_url,
+        )
+    except Exception as exc:
+        console.print(f"[bold red]Evaluation failed:[/bold red] {exc}")
+        return 1
+
+    score_json, score_md = save_score_outputs(run, result)
+    run.score = result.to_summary(score_json)
+    run.write_manifest()
+    if evaluator_key in EVALUATORS_BY_KEY:
+        cfg.default_evaluator = evaluator_key
+        cfg.default_evaluator_model = evaluator_model
+    save_config(cfg)
+
+    print_score_result(console, result, score_json, score_md)
+    return 0
+
+
+def _reopen_menu(console: Console, cfg: BenchConfig) -> int:
+    """Let the user choose an earlier run workspace to reopen."""
     items: list[MenuItem] = []
     for key in sorted(cfg.agents):
         profile = cfg.agents[key]
@@ -585,17 +1051,17 @@ def _resume_menu(console: Console, cfg: BenchConfig) -> int:
             stamp = run.launched_at or run.created_at
             items.append(
                 MenuItem(
-                    value=f"{run.agent}:{run.version_tag}",
+                    value=f"{run.agent}:{run.run_id}",
                     label=f"{run.run_id}  ({run.display_name})",
                     detail=f"{run.status_label} · {stamp}",
                 )
             )
     items.append(MenuItem(value="back", label="Back"))
-    choice = single_select(console, "Resume an existing run", items)
+    choice = single_select(console, "Reopen an existing run workspace", items)
     if not choice or choice == "back":
         return 0
-    agent_key, version_tag = choice.split(":", 1)
-    return run_benchmark(console, agent_key, resume=version_tag)
+    agent_key, run_id = choice.split(":", 1)
+    return run_benchmark(console, agent_key, reopen_run=run_id)
 
 
 def run_interactive_home(console: Console) -> int:
@@ -637,12 +1103,19 @@ def run_interactive_home(console: Console) -> int:
     if has_existing_runs:
         items.append(
             MenuItem(
-                value="resume",
-                label="Resume an existing run…",
-                detail="Reopen a previous version without creating a new one",
+                value="score",
+                label="Score a run (AI evaluator)…",
+                detail="Pick an evaluator model to grade outputs and record score.json",
             )
         )
-    items.append(MenuItem(value="status", label="View run history", detail=cfg.runs_dir))
+        items.append(
+            MenuItem(
+                value="reopen",
+                label="Reopen an existing run…",
+                detail="Open an earlier run workspace without creating a new version",
+            )
+        )
+    items.append(MenuItem(value="status", label="View run history & scores", detail=cfg.runs_dir))
     items.append(MenuItem(value="setup", label="Run setup / add agents", detail=cfg.runs_dir))
     items.append(MenuItem(value="prompts", label="Show benchmark prompts", detail="Copy-paste cheatsheet"))
     items.append(MenuItem(value="quit", label="Quit"))
@@ -650,8 +1123,10 @@ def run_interactive_home(console: Console) -> int:
     choice = single_select(console, "What would you like to do?", items)
     if not choice or choice == "quit":
         return 0
-    if choice == "resume":
-        return _resume_menu(console, cfg)
+    if choice == "score":
+        return run_score(console)
+    if choice == "reopen":
+        return _reopen_menu(console, cfg)
     if choice == "status":
         return run_status(console)
     if choice == "setup":
@@ -682,12 +1157,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Launch a benchmark run for an agent (auto-versions v1, v2, v3… on repeat runs).",
     )
     parser.add_argument(
-        "--resume",
+        "--run",
         nargs="?",
         const="latest",
         default=None,
-        metavar="VERSION",
-        help="With --benchmark, reopen the latest run or a specific version (e.g. --resume v1).",
+        metavar="RUN_ID",
+        help="With --benchmark, reopen an existing run workspace instead of creating a new version (e.g. --run claude-v1 or --run latest).",
     )
     parser.add_argument(
         "--fresh",
@@ -695,10 +1170,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --benchmark, always create a new versioned run folder before launching.",
     )
     parser.add_argument(
+        "--same-terminal",
+        "--here",
+        action="store_true",
+        help="With --benchmark, run the agent in the current terminal instead of opening a new window.",
+    )
+    parser.add_argument(
         "-y",
         "--yes",
         action="store_true",
-        help="With --benchmark, launch immediately without waiting for Enter.",
+        help="With --same-terminal, launch immediately without waiting for Enter.",
     )
     parser.add_argument(
         "--no-launch",
@@ -718,10 +1199,57 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory where versioned eval runs will be stored (outside this repo).",
     )
 
+    score_parser = subparsers.add_parser(
+        "score",
+        help="Grade a benchmark run with a chosen AI evaluator model and record the score.",
+    )
+    score_parser.add_argument(
+        "run_id",
+        nargs="?",
+        help="Run ID or agent key to score (e.g. claude-v1). Omit to pick from a menu.",
+    )
+    score_parser.add_argument(
+        "-e",
+        "--evaluator",
+        metavar="CLI",
+        help="Evaluator CLI to use (claude, codex, gemini, agy, opencode).",
+    )
+    score_parser.add_argument(
+        "-m",
+        "--model",
+        metavar="MODEL",
+        help="Optional model override for the evaluator CLI.",
+    )
+    score_parser.add_argument(
+        "--tested-model",
+        metavar="MODEL",
+        help="Optional label for the model that was tested in this run.",
+    )
+    score_parser.add_argument(
+        "--analysis",
+        metavar="FILE",
+        help="Path to a file containing the agent's Prompt 1 analysis or transcript.",
+    )
+    score_parser.add_argument(
+        "--website",
+        metavar="FILE",
+        help="Path to an HTML website deliverable (in addition to auto-discovered files).",
+    )
+    score_parser.add_argument(
+        "--url",
+        metavar="URL",
+        help="Hosted website URL to fetch and include in evaluation.",
+    )
+    score_parser.add_argument(
+        "--export-prompt",
+        action="store_true",
+        help="Write the blinded evaluator prompt to <run>/eval-prompt.md without calling an LLM.",
+    )
+
     subparsers.add_parser(
         "status",
         aliases=["runs"],
-        help="Show versioned run history and detected agents.",
+        help="Show versioned run history, scores, and detected agents.",
     )
     subparsers.add_parser("prompts", help="Print the copy-pasteable benchmark prompts.")
     return parser
@@ -737,13 +1265,26 @@ def main(argv: list[str] | None = None) -> int:
             console,
             args.benchmark,
             fresh=args.fresh,
-            resume=args.resume,
+            reopen_run=args.run,
+            same_terminal=args.same_terminal,
             skip_pause=args.yes,
             no_launch=args.no_launch,
         )
 
     if args.command == "setup":
         return run_setup(console, runs_dir_arg=args.runs_dir)
+    if args.command == "score":
+        return run_score(
+            console,
+            run_ref=args.run_id,
+            evaluator_arg=args.evaluator,
+            evaluator_model_arg=args.model,
+            tested_model_arg=args.tested_model,
+            analysis_path_arg=args.analysis,
+            website_path_arg=args.website,
+            website_url_arg=args.url,
+            export_prompt_only=args.export_prompt,
+        )
     if args.command in ("status", "runs"):
         return run_status(console)
     if args.command == "prompts":
