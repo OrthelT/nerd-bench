@@ -48,6 +48,12 @@ def _tmux_prefix(exe: str, socket_name: str | None) -> list[str]:
     return [exe]
 
 
+def list_sessions_command() -> str:
+    """Show the same server the cockpit checks, including any socket override."""
+    socket = _socket_name(bool(os.environ.get("TMUX")))
+    return shlex.join([*_tmux_prefix("tmux", socket), "list-sessions"])
+
+
 def render_tmux_conf(settings: TmuxSettings) -> str:
     """Generate a clean, benchmark-tuned tmux configuration file."""
     lines = [
@@ -183,6 +189,7 @@ def _agent_pane_script(rec: RunRecord, plan: LaunchPlan) -> Path:
             argv=plan.argv,
             cwd=plan.cwd,
             env_overrides=plan.env_overrides,
+            pause_on_exit=plan.pause_on_exit,
         )
 
     # GUI or manual generic agent: show workspace + MCP details and open an interactive shell

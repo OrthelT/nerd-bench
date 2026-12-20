@@ -26,7 +26,7 @@ CONNECTION_CHECK_PROMPT = (
     "Call wcapi's get_freshness tool and show me the five table timestamps."
 )
 
-PROMPT_1 = (
+ORIGINAL_ANALYSIS = (
     "We're looking at our Saturday market snapshot. Treat 28 November 2026 as today.\n"
     "\n"
     "let's try the wcmkt mcp server. Come up with some challenging analysis, "
@@ -35,9 +35,19 @@ PROMPT_1 = (
     "three days, etc."
 )
 
-PROMPT_2 = (
+ORIGINAL_WEBSITE = (
     "this is terrific. can you persist this as an artifact I can share with a friend? "
     "Like a website?"
+)
+
+
+PROMPT_1 = ORIGINAL_ANALYSIS + (
+    "\n\nSave your complete analysis as analysis.md in the current workspace and "
+    "include the same analysis in your reply."
+)
+PROMPT_2 = ORIGINAL_WEBSITE + (
+    "\n\nSave the finished website as a single standalone website.html in the "
+    "current workspace. It must open offline. Do not publish it."
 )
 
 
@@ -348,12 +358,11 @@ def print_benchmark_walkthrough(
             align="left",
         )
     )
-    console.print(f"[bold]a)[/bold] In the [bold]fresh chat[/bold], paste and send:\n")
+    console.print("[bold]a)[/bold] In the [bold]fresh chat[/bold], paste and send:\n")
     console.print(PROMPT_1, markup=False)
     console.print()
     console.print(
-        "[bold]b)[/bold] Wait for the finished analysis, then copy or save the reply so the "
-        "AI scorer can grade it."
+        "[bold]b)[/bold] Check analysis.md when the agent finishes."
     )
 
     console.print()
@@ -370,9 +379,7 @@ def print_benchmark_walkthrough(
         "[bold]b)[/bold] [bold]Do not steer the agent[/bold] (no design hints, methods, items, or screenshots)."
     )
     console.print(
-        '[bold]c)[/bold] If asked about public visibility and you approve: reply '
-        '[cyan]"data isn\'t sensitive"[/cyan], then [cyan]"sure"[/cyan] if asked whether anyone '
-        "with the link can view it. Otherwise accept a standalone HTML file."
+        "[bold]c)[/bold] Check website.html in the workspace. No publishing is needed."
     )
 
     console.print()

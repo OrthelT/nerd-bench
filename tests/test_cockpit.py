@@ -6,10 +6,33 @@ from unittest.mock import patch
 
 from nerd_bench.cli import build_parser
 from nerd_bench.config import AgentProfile, BenchConfig, RunRecord, RunScoreSummary, TmuxSettings
-from nerd_bench.tmux_cockpit import dashboard_fits
+from nerd_bench.tmux_cockpit import dashboard_fits, list_sessions_command
 
 
 class LayoutTest(unittest.TestCase):
+    def test_session_conflict_shows_the_server_and_selected_session(self):
+        from io import StringIO
+
+        from rich.console import Console
+        from nerd_bench.cli import run_tmux_start
+
+        output = StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("nerd_bench.cli.tmux_executable", return_value="tmux"),
+            patch("nerd_bench.cli.load_config", return_value=BenchConfig()),
+            patch("nerd_bench.cli.session_exists", return_value=True),
+        ):
+            status = run_tmux_start(Console(file=output, width=120), agents=["claude"],
+                                    session_name="trial", detached=True)
+            self.assertEqual(status, 1)
+            self.assertIn("tmux -L nerd-bench list-sessions", output.getvalue())
+            self.assertIn("tmux attach --session trial", output.getvalue())
+            os.environ["TMUX"] = "inside"
+            self.assertEqual(list_sessions_command(), "tmux list-sessions")
+            os.environ["NERD_BENCH_TMUX_SOCKET"] = "custom"
+            self.assertEqual(list_sessions_command(), "tmux -L custom list-sessions")
+
     def test_dashboard_is_selectable_and_preserves_saved_layouts(self):
         args = build_parser().parse_args(["tmux", "start", "--layout", "dashboard"])
         self.assertEqual(args.layout, "dashboard")
