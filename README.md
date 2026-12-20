@@ -100,6 +100,8 @@ uv run nerd-bench tmux start
 uv run nerd-bench tmux start claude codex --layout dashboard
 ```
 
+Outside tmux, the cockpit uses a dedicated server. Check it with `tmux -L nerd-bench list-sessions`. Plain `tmux list-sessions` checks the default server. Clearing runs leaves the cockpit running. Use `uv run nerd-bench tmux attach` to rejoin it or add `--replace` to the start command to stop the old session and its panes before launching new runs.
+
 New configurations default to **Dashboard**. Existing configurations keep their saved layout. Choose Dashboard in `tmux config` to save it. Changes take effect in a new session. To try it while another session is running, add `--session trial` to the start command. This starts new runs.
 
 The dashboard places agents across the top. Commands and Scores share the bottom row, roughly 25% and 75% of the width. At launch it needs at least 40 rows, 104 columns and room for 60 columns per agent plus dividers. On smaller screens it opens separate agent windows. You can also choose `--layout windows` for individual windows or `--layout grid` for agents tiled in a second window.

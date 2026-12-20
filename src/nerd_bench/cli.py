@@ -6,6 +6,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 
@@ -57,6 +58,7 @@ from .tmux_cockpit import (
     attach_cockpit_session,
     ensure_tmux_conf,
     kill_cockpit_session,
+    list_sessions_command,
     session_exists,
     start_cockpit_session,
     tmux_executable,
@@ -1569,10 +1571,10 @@ def run_tmux_start(
         return 1
 
     active_session = session_name or cfg.tmux.session_name or "nerd-bench"
+    attach_cmd = shlex.join(["uv", "run", "nerd-bench", "tmux", "attach", "--session", active_session])
     if session_exists(active_session) and not replace_existing:
-        console.print(
-            f"[yellow]tmux session '{active_session}' is already running.[/yellow]"
-        )
+        console.print(Text(f"tmux session '{active_session}' is already running.", style="yellow"))
+        console.print(Text(f"List sessions on this server with {list_sessions_command()}"))
         if not detached and sys.stdin.isatty():
             action = single_select(
                 console,
@@ -1590,9 +1592,8 @@ def run_tmux_start(
             else:
                 return 0
         else:
-            console.print(
-                "Run [bold cyan]uv run nerd-bench tmux attach[/bold cyan] or pass [bold]--replace[/bold]."
-            )
+            console.print(Text(f"Attach with {attach_cmd}"))
+            console.print("Use --session NAME for a separate cockpit or --replace to stop this session and start over.")
             return 1
 
     # Determine which agents to launch simultaneously
@@ -1684,10 +1685,7 @@ def run_tmux_start(
     )
 
     if detached:
-        console.print(
-            "[bold green]✓ Started detached.[/bold green] "
-            "Attach with [bold cyan]uv run nerd-bench tmux attach[/bold cyan]\n"
-        )
+        console.print(Text(f"✓ Started detached. Attach with {attach_cmd}", style="green"))
         return 0
 
     return attach_cockpit_session(info.session_name)
@@ -1833,8 +1831,9 @@ def run_clear(
     session = cfg.tmux.session_name or "nerd-bench"
     if not keep_files and session_exists(session):
         console.print(
-            f"[yellow]Note: tmux session '{session}' is currently running.[/yellow] "
-            "Stop it first (`uv run nerd-bench tmux kill`) if any selected runs are open.\n"
+            Text(f"Clearing runs leaves tmux session '{session}' running. "
+                 "If selected runs are open, stop the cockpit first with uv run nerd-bench tmux kill. "
+                 f"Check with {list_sessions_command()}.", style="yellow")
         )
 
     table = Table(title="Runs to clear", border_style="yellow", title_justify="left")

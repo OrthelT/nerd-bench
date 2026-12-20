@@ -48,6 +48,12 @@ def _tmux_prefix(exe: str, socket_name: str | None) -> list[str]:
     return [exe]
 
 
+def list_sessions_command() -> str:
+    """Show the same server the cockpit checks, including any socket override."""
+    socket = _socket_name(bool(os.environ.get("TMUX")))
+    return shlex.join([*_tmux_prefix("tmux", socket), "list-sessions"])
+
+
 def render_tmux_conf(settings: TmuxSettings) -> str:
     """Generate a clean, benchmark-tuned tmux configuration file."""
     lines = [
