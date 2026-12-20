@@ -1501,8 +1501,8 @@ def _auto_plan(run: RunRecord) -> LaunchPlan:
     if run.kind not in ("codex", "claude"):
         raise ValueError("Auto-score supports Codex and Claude Code. Use manual mode for other agents.")
     return LaunchPlan(
-        argv=[sys.executable, "-m", "nerd_bench.cli", "auto-score", run.run_id],
-        cwd=find_repo_root(), is_gui=False, notes=[], fresh_chat_hint="",
+        argv=[sys.executable, "-m", "nerd_bench.progress", "--start", run.run_id],
+        cwd=find_repo_root(), is_gui=False, notes=[], fresh_chat_hint="", pause_on_exit=False,
         env_overrides={"NERD_BENCH_CONFIG": str(config_path().resolve())},
     )
 
@@ -2087,6 +2087,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional model to pin for the consistent AI evaluator.",
     )
 
+    watch = subparsers.add_parser("watch", help="Follow live auto-score activity without starting a run.")
+    watch.add_argument("run_ids", nargs="+", help="One or more run IDs")
+
     auto = subparsers.add_parser("auto-score", help="Run and score Codex or Claude unattended (uses credits).")
     auto.add_argument("target", help="Configured agent key to start, exact run ID to resume")
     auto.add_argument("--website", type=Path, help="Confirm the first local delivery after an ambiguous reply")
@@ -2256,6 +2259,13 @@ def main(argv: list[str] | None = None) -> int:
             evaluator_arg=args.evaluator,
             evaluator_model_arg=args.evaluator_model,
         )
+    if args.command == "watch":
+        from .progress import watch
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            console.print("Watch needs an interactive terminal. Use nerd-bench runs for a snapshot.")
+            return 1
+        watch(args.run_ids)
+        return 0
     if args.command == "auto-score":
         return run_auto(console, args.target, args.retry, args.website)
     if args.command == "score":

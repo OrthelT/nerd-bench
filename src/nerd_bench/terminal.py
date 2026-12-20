@@ -27,6 +27,7 @@ def write_launch_script(
     argv: list[str],
     cwd: Path,
     env_overrides: dict[str, str],
+    pause_on_exit: bool = True,
 ) -> Path:
     """Write an executable launcher script inside <run_dir> (outside wcapi/)."""
     lines = [
@@ -37,10 +38,11 @@ def write_launch_script(
     for key, value in env_overrides.items():
         lines.append(f"export {key}={shlex.quote(value)}")
     lines.append(shlex.join(argv))
-    lines.append("status=$?")
-    lines.append('echo ""')
-    lines.append('echo "[nerd-bench] Session ended (exit code $status). Press Enter to close."')
-    lines.append("read -r _")
+    if pause_on_exit:
+        lines.append("status=$?")
+        lines.append('echo ""')
+        lines.append('echo "[nerd-bench] Session ended (exit code $status). Press Enter to close."')
+        lines.append("read -r _")
 
     script_path = run_dir / "launch.sh"
     script_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

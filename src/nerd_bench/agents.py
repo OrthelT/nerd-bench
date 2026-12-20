@@ -106,6 +106,7 @@ class LaunchPlan:
     is_gui: bool
     fresh_chat_hint: str
     notes: list[str]
+    pause_on_exit: bool = True
 
 
 def resolve_known_spec(name: str) -> AgentSpec | None:

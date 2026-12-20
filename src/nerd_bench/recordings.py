@@ -108,18 +108,20 @@ def _read_session(path: Path, run: RunRecord) -> Recording | None:
     return record if record.analysis.strip() else None
 
 
-def find_recording(run: RunRecord) -> Recording | None:
+def session_paths(run: RunRecord):
     if run.kind == "codex":
         home = Path(run.extra.get("codex_home") or Path(run.run_dir) / "codex-home")
-        paths = (home / "sessions").rglob("*.jsonl")
+        return (home / "sessions").rglob("*.jsonl")
     elif run.kind == "claude":
         home = Path(os.getenv("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
         key = re.sub("[^a-zA-Z0-9]", "-", run.workspace_dir)
-        paths = (home / "projects" / key).glob("*.jsonl")
-    else:
-        return None
+        return (home / "projects" / key).glob("*.jsonl")
+    return ()
+
+
+def find_recording(run: RunRecord) -> Recording | None:
     matches = []
-    for path in paths:
+    for path in session_paths(run):
         try:
             record = _read_session(path, run)
         except (OSError, ValueError, KeyError, AttributeError, TypeError):

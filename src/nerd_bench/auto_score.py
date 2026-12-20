@@ -37,7 +37,7 @@ class Runner:
         self.retry = retry
 
     def progress(self, status, reason=""):
-        self.state.update(status=status, reason=reason)
+        self.state.update(status=status, reason=reason, phase_started=utc_now())
         update_run(self.run)
         print(f"{self.run.run_id} · {status} {reason}", flush=True)
 
@@ -130,6 +130,8 @@ class Runner:
         marks = self.grade("grade1", ANALYSIS_CRITERIA, analysis, [])
 
         frozen = self.outputs / "website.html"
+
+        self.state["analysis_score"] = sum(c["score"] for c in marks["criteria"].values())
 
         def deliver():
             if source.exists() or source.is_symlink():

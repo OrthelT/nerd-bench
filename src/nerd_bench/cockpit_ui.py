@@ -165,6 +165,9 @@ def score_line(run: RunRecord | None, width: int) -> str:
         status = run.status_label.split(" ")[0]
         model = run.model_tested or "default"
         total = breakdown = "—"
+        state = run.extra.get("auto", {})
+        if "analysis_score" in state:
+            breakdown = f"{state['analysis_score']:>2}/12     —"
         if run.score:
             total = f"{run.score.total_score}/20"
             breakdown = f"{run.score.analysis_score:>2}/12     {run.score.website_score}/8"
@@ -183,7 +186,9 @@ def details(run: RunRecord) -> str:
     if state := run.extra.get("auto"):
         info += f"\n{state['protocol']} · {state.get('reason', '')}"
         info += f"\nLast completed phase: {state.get('completed', 'none')}"
-        if not run.score:
+        if run.status_label in ("analysis", "website", "grade1", "grade2", "viewer", "check"):
+            info += f"\nFollow live: uv run nerd-bench watch {run.run_id}"
+        elif not run.score:
             info += f"\nInspect {run.run_dir}/outputs"
             if run.status_label == "blocked":
                 info += f"\nCheck MCP and start a new run with nerd-bench auto-score {run.agent}"
@@ -226,8 +231,18 @@ def panel(screen: curses.window, scores: bool) -> None:
     selected = offset = 0
     selected_id = None
     page = message = ""
+    previous_width = None
     while True:
         height, width = screen.getmaxyx()
+        # A detached session can shrink by hundreds of columns on first attach.
+        pane_width = os.get_terminal_size().columns
+        if not scores and pane_width < 20 and pane_width != previous_width:
+            try:
+                if int(tmux("display-message", "-p", "-t", pane, "#{window_width}")) >= 60:
+                    tmux("resize-pane", "-t", pane, "-x", "26")
+            except (ValueError, RuntimeError):
+                pass
+        previous_width = pane_width
         first_row = 2 if scores and not page else 1
         visible = max(1, height - first_row - 1)
         screen.erase()

@@ -70,7 +70,7 @@ uv run nerd-bench auto-score claude
 uv run nerd-bench tmux start claude codex --auto-score --detached
 ```
 
-The runner checks wcapi, captures and grades the first answer, resumes the same chat for a standalone website, then opens it in Chromium and grades it. **No copy or paste is required.** Skip steps 4–6. Check progress with `uv run nerd-bench runs` or press `D` in Scores. See [setup, isolated Codex login and recovery](docs/auto-score.md).
+The runner checks wcapi, captures and grades the first answer, resumes the same chat for a standalone website, then opens it in Chromium and grades it. **No copy or paste is required.** Skip steps 4–6. The tmux panes show the current step, elapsed time and recent tool counts. Follow existing runs from another terminal with `uv run nerd-bench watch claude-v1 codex-v1` (use your run IDs). Press `D` in Scores for details. See [setup, isolated Codex login and recovery](docs/auto-score.md).
 
 ### Option A — Single run (two-window workflow)
 

@@ -17,6 +17,16 @@ uv run nerd-bench tmux start claude codex --auto-score --detached
 
 In an existing cockpit press **A** and choose an agent. Press **D** in Scores for progress and diagnostics. Detach with **Ctrl+b d**. Killing the tmux session interrupts its workers. Outside tmux, `uv run nerd-bench runs` shows status and totals.
 
+## Follow a run
+
+The agent panes refresh once a second. They follow the run ID, including retries started outside tmux. Each pane shows the current step, elapsed time, next step, analysis score when available and final totals. To follow existing runs from another terminal, use their IDs from `uv run nerd-bench runs`.
+
+```sh
+uv run nerd-bench watch claude-v1 codex-v2
+```
+
+Press **Q** to leave this read-only view. During analysis and website creation, the monitor reads matching local session logs for tool names, counts and time since the last event. Counts cover recorded activity in the main session. Logs may be delayed or unavailable. A quiet interval can include model processing. Only the runner determines completion.
+
 ## Evidence and scoring
 
 The connection check runs separately. It must return five distinct wcapi table timestamps dated 28 November 2026 through an actual tool call. Codex uses JSON events with workspace-write sandboxing. Claude uses stream JSON, the run's strict MCP configuration and noninteractive permissions for wcapi and the two submission files. Each turn has a 30-minute timeout. Each evaluator call has five minutes.

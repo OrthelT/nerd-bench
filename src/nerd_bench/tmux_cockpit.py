@@ -189,6 +189,7 @@ def _agent_pane_script(rec: RunRecord, plan: LaunchPlan) -> Path:
             argv=plan.argv,
             cwd=plan.cwd,
             env_overrides=plan.env_overrides,
+            pause_on_exit=plan.pause_on_exit,
         )
 
     # GUI or manual generic agent: show workspace + MCP details and open an interactive shell
