@@ -200,6 +200,7 @@ The scorer will:
 
 ## Future features
 
+- **Default tmux server (deferred to a future PR).** Launch the cockpit on the default server so users can find it with `tmux ls` and join it with `tmux attach -t nerd-bench` without knowing a socket name. Keep cockpit settings scoped to its session so other sessions are unaffected.
 - **Result aggregation:** Aggregate recorded `score.json` files across versioned runs, agents, and tested models into side-by-side leaderboards, per-criterion breakdowns, multi-run averages/variance, inter-evaluator comparisons, and CSV/JSON/Markdown exports. Every scored run already writes a structured `score.json` manifest so existing runs will feed directly into aggregation once implemented.
 
 ---
