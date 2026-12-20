@@ -9,10 +9,12 @@ import shutil
 import subprocess
 import sys
 
+from rich.cells import cell_len
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
+from rich.text import Text
 
 from . import __version__
 from .agents import (
@@ -849,101 +851,60 @@ def run_status(console: Console) -> int:
 
     if all_runs:
         width = console.width
-        table = Table(title="Versioned benchmark runs", border_style="cyan", title_justify="left")
-
-        if width < 95:
-            table.add_column("Run", style="bold cyan", no_wrap=True)
-            table.add_column("Model", style="magenta", overflow="ellipsis")
-            table.add_column("Status", no_wrap=True)
-            table.add_column("Score", justify="right", no_wrap=True)
-            for run in all_runs:
-                state = (
-                    "[red]missing[/red]"
-                    if not run.is_valid
-                    else (
-                        "[green]scored[/green]"
-                        if run.score is not None
-                        else ("[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]")
-                    )
-                )
-                score_text = (
-                    f"[bold green]{run.score.total_score}/20[/bold green]"
-                    if run.score is not None
-                    else "[dim]—[/dim]"
-                )
-                table.add_row(
-                    run.run_id,
-                    run.model_tested or "[dim]default[/dim]",
-                    state,
-                    score_text,
-                )
-        elif width < 130:
-            table.add_column("Run ID", style="bold cyan", no_wrap=True)
-            table.add_column("Agent", style="bold white", no_wrap=True)
-            table.add_column("Model", style="magenta", overflow="ellipsis")
-            table.add_column("Status", no_wrap=True)
-            table.add_column("Score", justify="right", no_wrap=True)
-            table.add_column("Updated", style="dim", no_wrap=True)
-            for run in all_runs:
-                state = (
-                    "[red]missing[/red]"
-                    if not run.is_valid
-                    else (
-                        "[green]scored[/green]"
-                        if run.score is not None
-                        else ("[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]")
-                    )
-                )
-                score_text = (
-                    f"[bold green]{run.score.total_score}/20[/bold green] "
-                    f"[dim]({run.score.analysis_score}+{run.score.website_score})[/dim]"
-                    if run.score is not None
-                    else "[dim]—[/dim]"
-                )
-                stamp = (run.score.scored_at if run.score else None) or run.launched_at or run.created_at
-                table.add_row(
-                    run.run_id,
-                    run.display_name,
-                    run.model_tested or "[dim]default[/dim]",
-                    state,
-                    score_text,
-                    _short_timestamp(stamp, include_year=False),
-                )
+        title = "Versioned benchmark runs"
+        # Four columns need 13 cells of borders/padding, plus status and score.
+        run_width = max(cell_len(run.run_id) for run in all_runs)
+        model_width = max(cell_len(run.model_tested or "default") for run in all_runs)
+        # Let unusually long model names wrap instead of forcing a list on wide panes.
+        compact_width = 13 + run_width + min(model_width, 30) + len("launched") + len("20/20")
+        stacked = width < 95 and width < compact_width
+        table = Table(title=title, border_style="cyan", title_justify="left")
+        if stacked:
+            console.print(title, style="italic")
         else:
-            table.add_column("Run ID", style="bold cyan", no_wrap=True)
-            table.add_column("Agent", style="bold white", no_wrap=True)
-            table.add_column("Model", style="magenta", overflow="ellipsis")
+            table.add_column("Run ID" if width >= 95 else "Run", style="bold cyan", no_wrap=True)
+            if width >= 95:
+                table.add_column("Agent", style="bold white", no_wrap=True)
+            table.add_column("Model", style="magenta", overflow="fold")
             table.add_column("Status", no_wrap=True)
             table.add_column("Score", justify="right", no_wrap=True)
-            table.add_column("Updated (UTC)", style="dim", no_wrap=True)
-            table.add_column("Folder", style="dim", overflow="ellipsis")
-            for run in all_runs:
-                state = (
-                    "[red]missing[/red]"
-                    if not run.is_valid
-                    else (
-                        "[green]scored[/green]"
-                        if run.score is not None
-                        else ("[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]")
-                    )
-                )
-                score_text = (
-                    f"[bold green]{run.score.total_score}/20[/bold green] "
-                    f"[dim]({run.score.analysis_score}+{run.score.website_score})[/dim]"
-                    if run.score is not None
-                    else "[dim]—[/dim]"
-                )
+            if width >= 95:
+                table.add_column("Updated (UTC)" if width >= 130 else "Updated", style="dim", no_wrap=True)
+            if width >= 130:
+                table.add_column("Folder", style="dim", overflow="ellipsis")
+
+        for run in all_runs:
+            if not run.is_valid:
+                state = "[red]missing[/red]"
+            elif run.score is not None:
+                state = "[green]scored[/green]"
+            else:
+                state = "[cyan]launched[/cyan]" if run.is_used else "[yellow]ready[/yellow]"
+
+            score_text = "[dim]—[/dim]"
+            if run.score is not None:
+                score_text = f"[bold green]{run.score.total_score}/20[/bold green]"
+                if width >= 95:
+                    score_text += f" [dim]({run.score.analysis_score}+{run.score.website_score})[/dim]"
+
+            model = Text(run.model_tested or "default", style="magenta" if run.model_tested else "dim")
+            if stacked:
+                console.print(Text(run.run_id, style="bold cyan"), state, score_text, sep="  ")
+                console.print("  Model", model)
+                continue
+
+            row: list[str | Text] = [run.run_id]
+            if width >= 95:
+                row.append(run.display_name)
+            row.extend([model, state, score_text])
+            if width >= 95:
                 stamp = (run.score.scored_at if run.score else None) or run.launched_at or run.created_at
-                table.add_row(
-                    run.run_id,
-                    run.display_name,
-                    run.model_tested or "[dim]default[/dim]",
-                    state,
-                    score_text,
-                    _short_timestamp(stamp, include_year=True),
-                    _relative_run_path(run.workspace_dir, cfg.runs_dir),
-                )
-        console.print(table)
+                row.append(_short_timestamp(stamp, include_year=width >= 130))
+            if width >= 130:
+                row.append(_relative_run_path(run.workspace_dir, cfg.runs_dir))
+            table.add_row(*row)
+        if not stacked:
+            console.print(table)
     else:
         console.print(
             "[yellow]No runs configured yet.[/yellow] "

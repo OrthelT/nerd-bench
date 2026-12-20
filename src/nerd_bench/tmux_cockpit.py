@@ -329,6 +329,8 @@ def start_cockpit_session(
     )
 
     # Create session with Window 0: scorer (Left = prompts, Right = scorer console)
+    # The scorer prints once, before attach can resize tmux's 80x24 default.
+    size = shutil.get_terminal_size()
     new_cmd = [*base]
     if sock is not None:
         new_cmd.extend(["-f", str(conf_path)])
@@ -336,6 +338,10 @@ def start_cockpit_session(
         [
             "new-session",
             "-d",
+            "-x",
+            str(size.columns),
+            "-y",
+            str(size.lines),
             "-s",
             session,
             "-n",
