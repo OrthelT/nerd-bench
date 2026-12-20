@@ -1,123 +1,95 @@
-# nerd-bench
+<img width=1280 height=640 alt=nerd-bench-keepstar-social src=https://github.com/user-attachments/assets/cb8371d7-b58b-42af-81b4-4ea7f18a9c10 />
 
-Give an AI agent two messages. First it analyzes an EVE Online market. Then it turns its findings into a website a friend can use. You score the analysis and the website separately, out of 20 points total.
+# Nerd-bench
 
-Every run uses the same Winter Coalition market from **28 November 2026**. A *doctrine* groups ship builds called *fits*. Each fit needs a hull and equipment. The market meets a fit's target when it has enough parts for the required number of ships.
+Nerd-bench tests an AI agent's ability to analyze real data and present its findings clearly with minimal prompting. You give an agent two short prompts:
 
-**This guide is for you, the evaluator.** Keep it and the scorecard out of the agent's chat. The steps below create a separate folder for the agent.
+1. **Analyze** a frozen EVE Online nullsec market snapshot (Winter Coalition, **28 November 2026**).
+2. **Share** the findings as a website a friend can open.
 
-## 1. Install the tools
+You score the analysis (12 points) and the website (8 points) separately on the [scorecard](SCORECARD.md) for **20 points total**.
 
-The walkthrough uses [Codex CLI](https://developers.openai.com/codex/cli/) on macOS or Linux. On Windows, [start with WSL](REPLAY.md#windows). For [Claude Code](https://code.claude.com/docs/en/quickstart) or another local AI client, skip the Codex installer and version check, then use [your client’s instructions](REPLAY.md#other-clients) at step 4.
+> **For evaluators only:** Keep this README and [SCORECARD.md](SCORECARD.md) out of the agent's chat. Setup creates an isolated `wcapi/` workspace for each run.
 
-Open **Terminal** from your applications menu. Paste one command block at a time, press Enter and wait for it to finish. Stop if you see an error. You need an account with access to your AI client. You don't need an EVE account, a wcapi token or a database server.
+### Requirements
 
-Run only the installers you need. These commands use the official [uv](https://docs.astral.sh/uv/getting-started/installation/) and [Codex](https://developers.openai.com/codex/cli/) installers. uv manages Python and the benchmark dependencies.
+- **Platform:** macOS or Linux (Windows users: [run inside WSL](REPLAY.md#windows)), ~1 GB of free disk space per run, and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+- **Coding agent:** Whatever coding agent you want to evaluate, already installed and signed in. You do **not** need an EVE account, API token, or database server.
+- **EVE terms you'll see:** A *doctrine* is a group of ship builds called *fits* (a hull plus equipment). A fit meets its target when the market has enough parts for the required number of ships.
 
-```sh
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
+---
 
-```sh
-curl -fsSL https://chatgpt.com/codex/install.sh | sh
-```
+## 1. Get the repo
 
-Open a **new terminal** so it can find the installed commands. Check that uv prints a version and [install Python 3.12](https://docs.astral.sh/uv/guides/install-python/) with uv.
-
-```sh
-uv --version
-uv python install 3.12
-```
-
-If you chose Codex, check its version too.
+Clone this public repository:
 
 ```sh
-codex --version
+git clone https://github.com/OrthelT/nerd-bench.git
+cd nerd-bench
 ```
 
-Setup can download software. Market queries run locally. Allow about 1 GB of free space for a first run.
+*(Prefer a ZIP? Downloading `nerd-bench.zip` from the [latest release](https://github.com/OrthelT/nerd-bench/releases/latest) gives you the **exact same files** as cloning—there is no difference. Unzip it once and `cd` into it. Either way, **do not unzip `wcapi.zip` or `market.db.gz`**; setup reads them directly.)*
 
-## 2. Get the files
+## 2. Set up eval environments
 
-1. Sign in to GitHub and download **nerd-bench.zip** under **Assets** on the [latest release](https://github.com/OrthelT/nerd-bench/releases/latest). If you see a 404, check that you accepted the repository invitation with that account.
-2. Extract the ZIP once. Leave the inner `wcapi.zip` and `market.db.gz` packed. If you already cloned the repository, use that folder instead.
-3. In Terminal, change into the folder containing `prepare.py`. If you extracted it in Downloads, use the commands below. For a different location, type `cd` and a space, drag that folder into Terminal, press Enter and run only the `ls` line.
+Run the interactive setup wizard:
 
 ```sh
-cd "$HOME/Downloads/nerd-bench"
-ls prepare.py verify.py local_market.py wcapi.zip market.db.gz
+uv run nerd-bench setup
 ```
 
-Check that all five files are listed. Keep this terminal open. If you take a break, [reopen an existing run](REPLAY.md#reopen-an-existing-run).
+The wizard will:
 
-## 3. Prepare and verify a run
+1. Ask where to store eval runs (must be outside this repo, e.g. `~/nerd-runs`).
+2. Scan your environment for installed coding agents (Claude Code, Codex CLI, Gemini CLI, Antigravity, OpenCode, Cursor, VS Code).
+3. Let you pick one or more detected agents—or add any other agent for a generic setup (`wcapi.json` + clean workspace).
+4. Create an isolated workspace and local market server per agent, verify all 16 MCP tools against the `2026-11-28` snapshot, and configure MCP automatically.
 
-Choose a new folder outside the download. The script creates it for you.
+**What setup creates for each run:**
 
-```sh
-run="$HOME/nerd-runs/run-01"
-uv run --no-project --python 3.12 python prepare.py "$run"
-```
-
-The script installs the pinned packages, creates a Python environment and prints a block beginning with `{` and `"mcpServers"`. Keep that output for step 4. You don't need to activate the environment.
-
-```sh
-"$run/market/.venv/bin/python" verify.py
-```
-
-Wait for **Replay verified. Found 16 tools and matched snapshot, doctrine, history and stock checks.** If it fails, [troubleshoot setup](REPLAY.md#troubleshooting) before starting the benchmark.
-
-| Folder | Purpose |
+| Path | Purpose |
 | --- | --- |
-| `nerd-bench/` | Your instructions, setup scripts and scorecard |
-| `run-01/market/` | The local market server and its Python environment |
-| `run-01/wcapi/` | **Open only this folder** as the agent's project |
+| `<runs>/<agent>/v1/market/` | Local market server, Python venv, and `wcapi.json` |
+| `<runs>/<agent>/v1/wcapi/` | **The agent's workspace** *(ignore its own README)* |
+| `<runs>/<agent>/v1/run.json` | Run metadata (run ID, version, timestamps, snapshot date) |
 
-The README inside `wcapi/` describes the original service. Skip its installation and token instructions. The benchmark already provides the market.
+## 3. Launch a benchmark
 
-## 4. Connect the AI client
-
-MCP is how the agent calls tools such as `get_market_history`. The client starts the local server as a child process and talks to it over standard input and output (stdio). Verification tested the server. You still need to connect your client.
-
-For [Claude Code or other clients](REPLAY.md#other-clients), follow that link instead of the Codex commands, then return to step 5.
-
-### Codex CLI
-
-Use a [separate Codex settings folder](https://developers.openai.com/codex/config-advanced/) for this run so your normal connections stay unchanged. The `export` applies to this terminal. The registration persists in that settings folder. The [registration command](https://developers.openai.com/codex/mcp/) uses the same two paths that setup printed.
+Start from the interactive launcher:
 
 ```sh
-export CODEX_HOME="$HOME/.codex-market-01"
-mkdir -p "$CODEX_HOME"
-cd "$run/wcapi"
-codex mcp add wcapi -- "$run/market/.venv/bin/python" "$run/market/local_market.py"
-codex mcp get wcapi
+uv run nerd-bench
 ```
 
-Look for `transport: stdio` and both paths under `run-01/market/`. Start the client.
+Or launch a configured agent directly:
 
 ```sh
-codex
+uv run nerd-bench --benchmark <agent>
 ```
 
-Sign in when prompted. If Codex asks you to trust a folder, check that the path ends in `run-01/wcapi`. Use `/mcp` in Codex to check that `wcapi` is connected. Keep the settings folder private because it can contain your sign-in details.
+**Automatic run versioning:** The first launch uses `v1`. Each subsequent `uv run nerd-bench --benchmark <agent>` automatically provisions a fresh, verified workspace (`v2`, `v3`, …) so earlier runs and artifacts are never overwritten.
 
-## 5. Check the connection in a disposable chat
+- Reopen an existing run without bumping the version: `uv run nerd-bench --benchmark <agent> --resume` *(or `--resume v1`)*
+- Inspect run history: `uv run nerd-bench runs` *(or `status`)*
+- Print the copy-paste prompts anytime: `uv run nerd-bench prompts`
 
-Send this message to the agent before scoring anything.
+## 4. Check the connection in a disposable chat
 
-> Call wcapi's get_freshness tool and show me the five table timestamps.
+Before scoring anything, send this test message to confirm the local market server is live:
 
-Look for a real tool call. All five timestamps should start with **2026-11-28**. If the date differs or the agent asks for a server token, [check the connection](REPLAY.md#troubleshooting).
+```text
+Call wcapi's get_freshness tool and show me the five table timestamps.
+```
 
-Start a **fresh chat** in the same project using your chosen model. In Codex, type [`/new`](https://learn.chatgpt.com/docs/developer-commands) and press Enter. Only the next two messages count.
+- Confirm the agent makes a real tool call and **all five timestamps start with `2026-11-28`**.
+- If the dates differ or it asks for a server token, see [Troubleshooting](REPLAY.md#troubleshooting).
+- Once it passes, start a **fresh chat** in the same workspace (e.g. `/new` in Codex, `/clear` in Claude Code, or exit and run `uv run nerd-bench --benchmark <agent> --resume`). Only the next two prompts count.
 
-## 6. Send the two messages
+## 5. Send the two prompts
 
-Send these as chat messages. If the client lacks project context, use the same [optional background](REPLAY.md#optional-context-and-follow-up) for every model.
+### Prompt 1 — Analysis
 
-Copy the whole first block, including the date. If the environment already reports 28 November 2026 as today, you can omit the first line.
-
-**Message 1**
+Copy and send the entire block below *(you may omit the first line only if the environment already reports 28 November 2026 as today; if your client has no project context, include the same [optional background](REPLAY.md#optional-context-and-follow-up) for every model)*:
 
 ```text
 We're looking at our Saturday market snapshot. Treat 28 November 2026 as today.
@@ -125,20 +97,35 @@ We're looking at our Saturday market snapshot. Treat 28 November 2026 as today.
 let's dogfood our own mcp server. Come up with some challenging analysis, say modeling doctrine items that are seeing significantly higher market volume in the last week. Predicting doctrine items likely to run out of stock within three days, etc.
 ```
 
-Wait for the finished analysis. Save the reply and score the first six rows of the [scorecard](SCORECARD.md) before continuing **in the same chat**.
+1. Wait for the finished analysis and save the reply.
+2. Score the **first 6 rows** of [SCORECARD.md](SCORECARD.md) before continuing.
 
-**Message 2**
+### Prompt 2 — Website
+
+In the **same chat**, send:
 
 ```text
 this is terrific. can you persist this as an artifact I can share with a friend? Like a website?
 ```
 
-If the agent asks about visibility and you approve public sharing, reply “data isn't sensitive” and answer “sure” if asked whether anyone with the link can view it. Use a new site for each run. If you prefer to keep it private or the agent cannot publish, accept a self-contained HTML file. Avoid suggesting a design, method or specific items. Keep examples and screenshots out of the chat.
+**While the agent works:**
+- **Don't steer it:** Avoid suggesting a design, method, or specific items, and keep examples or screenshots out of the chat.
+- **If asked about visibility** (and you approve public sharing): reply `"data isn't sensitive"`, and `"sure"` if asked whether anyone with the link can view it. Use a new site for each run.
+- **Prefer private or no publishing?** Accept a self-contained HTML file instead.
 
-## 7. Score and repeat
+## 6. Score and compare models
 
-Stop at the first complete website delivery and save the transcript. Open the site as a separate viewer or open the downloaded HTML offline. Test desktop and phone widths. Save the artifact outside the next run’s workspace and score the last four rows. Add the analysis score (12 possible) and website score (8 possible). Finish scoring before giving feedback.
+Stop at the first complete website delivery and save the transcript.
 
-To compare models, close the client and terminal. In Codex, type `/exit` first. Open a new terminal in the download folder and repeat from step 3, replacing `run-01` with `run-02` and `.codex-market-01` with `.codex-market-02`. Keep budgets and tool access comparable. Record any limits on MCP calls, code execution, browser preview, image generation or publishing. An analysis covering all items can take hundreds of MCP calls.
+1. Open the hosted site as a separate viewer (e.g., incognito window), or open the downloaded HTML file offline.
+2. Test both **desktop and phone** widths and check any links or controls.
+3. Save the artifact outside the next run's workspace.
+4. Score the **last 4 rows** of [SCORECARD.md](SCORECARD.md), then total the analysis (`/12`) and website (`/8`) scores (`/20` total). Finish scoring before giving any feedback.
 
-[Setup help, optional context and follow-up](REPLAY.md) · [Evaluator scorecard](SCORECARD.md)
+**To compare another model or re-run cleanly:**
+- Run `uv run nerd-bench --benchmark <agent>` again—it automatically creates the next version (`v2`, `v3`, …) with a clean workspace—or run `uv run nerd-bench setup` to add another agent.
+- Keep budgets and tool access comparable across runs, and record any limits on MCP calls, code execution, browser preview, image generation, or publishing on the scorecard *(a full analysis can take hundreds of MCP calls)*.
+
+---
+
+[Windows, manual setup & troubleshooting](REPLAY.md) · [Evaluator scorecard](SCORECARD.md)

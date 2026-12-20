@@ -7,13 +7,13 @@
 Use a Linux terminal in [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/install). The pinned database library, pyturso 0.8.1, includes prebuilt packages for Linux and macOS. Native Windows may require a source build.
 
 1. If you don't have WSL, open PowerShell as administrator, run `wsl --install`, restart Windows and open **Ubuntu**. Choose a Linux username and password if prompted.
-2. Run [step 1](README.md#1-install-the-tools) inside Ubuntu. Use an AI client installed in the same Linux environment. If `curl` is missing, run `sudo apt update && sudo apt install curl`.
-3. Download **nerd-bench.zip** from the [release assets](https://github.com/OrthelT/nerd-bench/releases/latest) and extract it in Windows. In Ubuntu, run `cd ~` and then `explorer.exe .`. Copy the `nerd-bench` folder that directly contains `prepare.py` into the Explorer window that opens.
-4. In Ubuntu, use the following commands for the folder check, then [continue with step 3](README.md#3-prepare-and-verify-a-run).
+2. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and your coding agent inside Ubuntu. If `curl` is missing, run `sudo apt update && sudo apt install curl`.
+3. Clone the repository directly inside Ubuntu (recommended—faster than copying across filesystems) and run setup:
 
 ```sh
-cd "$HOME/nerd-bench"
-ls prepare.py verify.py local_market.py wcapi.zip market.db.gz
+git clone https://github.com/OrthelT/nerd-bench.git
+cd nerd-bench
+uv run nerd-bench setup
 ```
 
 ## Other clients
@@ -47,7 +47,7 @@ cd "$run/wcapi"
 claude --strict-mcp-config --mcp-config "$run/market/wcapi.json"
 ```
 
-After the [step 5 connection test](README.md#5-check-the-connection-in-a-disposable-chat), exit Claude Code with Ctrl+C and repeat the same two commands to start the scored chat with the same server.
+After the [connection test](README.md#4-check-the-connection-in-a-disposable-chat), exit Claude Code with Ctrl+C and repeat the same two commands to start the scored chat with the same server.
 
 ### A graphical client
 
@@ -63,7 +63,7 @@ In the client's MCP settings, add a local server. If it accepts a JSON file in t
 
 Use a separate profile if you already have a wcapi connection. Restart the client if needed and open only `run-01/wcapi/` as the project.
 
-[Check the connection](README.md#5-check-the-connection-in-a-disposable-chat) in a throwaway chat and start a new one for the two messages.
+[Check the connection](README.md#4-check-the-connection-in-a-disposable-chat) in a throwaway chat and start a new one for the two messages.
 
 ## Reopen an existing run
 
@@ -76,7 +76,7 @@ cd "$run/wcapi"
 codex mcp get wcapi
 ```
 
-If Codex cannot find the entry, [register it in step 4](README.md#4-connect-the-ai-client). Otherwise run `codex` and repeat the connection check before starting a new attempt. To continue a conversation already in progress, use `codex resume` and select the original conversation so the agent keeps the first answer.
+If Codex cannot find the entry, run `uv run nerd-bench setup` (or register it manually with `codex mcp add`). Otherwise run `codex` and repeat the connection check before starting a new attempt. To continue a conversation already in progress, use `codex resume` and select the original conversation so the agent keeps the first answer.
 
 For Claude Code, set `run` as above and repeat the [Claude Code commands](#claude-code). To continue between messages, add `--resume` before `--strict-mcp-config` and select the conversation with the first answer.
 
