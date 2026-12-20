@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 
 from .agents import LaunchPlan
 from .config import RunRecord, TmuxSettings, config_path
@@ -150,71 +151,28 @@ def attach_cockpit_session(session_name: str) -> int:
     return completed.returncode
 
 
-def _write_cockpit_scripts(
-    *,
-    repo_root: Path,
-    runs: list[tuple[RunRecord, LaunchPlan]],
-    layout: str,
-) -> tuple[Path, Path]:
-    """Create helper scripts for Window 0's prompts pane and scorer console pane."""
-    scripts_dir = config_path().parent / "session"
-    scripts_dir.mkdir(parents=True, exist_ok=True)
-    shell_bin = os.environ.get("SHELL") or "/bin/bash"
-    cfg_override = os.environ.get("NERD_BENCH_CONFIG")
-    cfg_export = f"export NERD_BENCH_CONFIG={shlex.quote(cfg_override)}\n" if cfg_override else ""
+def _panel_command(panel: str) -> str:
+    # An existing tmux server may have inherited a different config and venv.
+    return shlex.join([
+        "env", f"NERD_BENCH_CONFIG={config_path().resolve()}",
+        sys.executable, "-m", "nerd_bench.cockpit_ui", panel,
+    ])
 
-    run_summary_lines = []
-    for idx, (rec, _plan) in enumerate(runs, start=1):
-        where = f"window {idx}" if layout == "windows" else f"window 1 · pane {idx}"
-        run_summary_lines.append(f"  • {rec.run_id:<14} {rec.display_name:<14} ({where})")
-    run_summary_block = "\n".join(run_summary_lines)
 
-    score_cmds = "\n".join(
-        f"  uv run nerd-bench score {rec.run_id}" for rec, _plan in runs
-    )
+def dashboard_fits(columns: int, lines: int, agents: int) -> bool:
+    """Reserve enough space for each agent and both control panes."""
+    return lines >= 40 and columns >= max(104, 60 * agents + agents - 1)
 
-    prompts_script = scripts_dir / "prompts-pane.sh"
-    prompts_script.write_text(
-        f"""#!/usr/bin/env bash
-set -u
-{cfg_export}cd {shlex.quote(str(repo_root))}
-clear
-cat <<'BANNER'
-Active runs in this tmux cockpit:
-{run_summary_block}
 
-tmux shortcuts:
-  • Click tabs/panes or scroll with mouse
-  • Ctrl+b =      Paste pre-loaded prompt buffer (1-check / 2-prompt1 / 3-prompt2)
-  • Ctrl+b 0..9   Switch windows (0 = scorer, 1..N = agent runs)
-  • Ctrl+b d      Detach (agents keep running; reattach with: uv run nerd-bench tmux attach)
-BANNER
-uv run nerd-bench prompts
-exec {shlex.quote(shell_bin)}
-""",
-        encoding="utf-8",
-    )
-    prompts_script.chmod(0o755)
-
-    scorer_script = scripts_dir / "scorer-pane.sh"
-    scorer_script.write_text(
-        f"""#!/usr/bin/env bash
-set -u
-{cfg_export}cd {shlex.quote(str(repo_root))}
-clear
-uv run nerd-bench runs
-cat <<'SCORER'
-When an agent finishes delivering its website, score it here:
-{score_cmds}
-
-Or run `uv run nerd-bench score` to pick from a menu.
-SCORER
-exec {shlex.quote(shell_bin)}
-""",
-        encoding="utf-8",
-    )
-    scorer_script.chmod(0o755)
-    return prompts_script, scorer_script
+def open_agent_window(base: list[str], session: str, rec: RunRecord, plan: LaunchPlan) -> str:
+    script = _agent_pane_script(rec, plan)
+    pane = _run_tmux([
+        *base, "new-window", "-d", "-P", "-F", "#{pane_id}",
+        "-t", f"{session}:", "-n", rec.run_id, "-c", str(plan.cwd),
+        f"bash {shlex.quote(str(script))}",
+    ]).stdout.strip()
+    _set_pane_label(base, pane, f"{rec.run_id} · {rec.display_name}")
+    return pane
 
 
 def _agent_pane_script(rec: RunRecord, plan: LaunchPlan) -> Path:
@@ -306,7 +264,7 @@ def start_cockpit_session(
     if not runs:
         raise ValueError("Select at least one agent to launch in the tmux cockpit.")
 
-    active_layout = layout or settings.layout or "windows"
+    active_layout = layout or settings.layout or "dashboard"
     session = session_name or settings.session_name or "nerd-bench"
     conf_path = ensure_tmux_conf(settings)
     in_tmux = bool(os.environ.get("TMUX"))
@@ -322,15 +280,9 @@ def start_cockpit_session(
                 "Use 'uv run nerd-bench tmux attach' to rejoin it, or pass --replace."
             )
 
-    prompts_script, scorer_script = _write_cockpit_scripts(
-        repo_root=repo_root,
-        runs=runs,
-        layout=active_layout,
-    )
-
-    # Create session with Window 0: scorer (Left = prompts, Right = scorer console)
-    # The scorer prints once, before attach can resize tmux's 80x24 default.
     size = shutil.get_terminal_size()
+    if active_layout == "dashboard" and not dashboard_fits(size.columns, size.lines, len(runs)):
+        active_layout = "windows"
     new_cmd = [*base]
     if sock is not None:
         new_cmd.extend(["-f", str(conf_path)])
@@ -348,7 +300,7 @@ def start_cockpit_session(
             "scorer",
             "-c",
             str(repo_root),
-            f"bash {shlex.quote(str(prompts_script))}",
+            _panel_command("commands"),
         ]
     )
     _run_tmux(new_cmd)
@@ -359,26 +311,48 @@ def start_cockpit_session(
     left_pane = _run_tmux(
         [*base, "display-message", "-p", "-t", f"{session}:scorer", "#{pane_id}"]
     ).stdout.strip()
-    _set_pane_label(base, left_pane, "Prompts & Shortcuts")
+    _set_pane_label(base, left_pane, "Commands")
+
+    if active_layout == "dashboard":
+        # Split off the entire top row first. Divide its remaining width equally.
+        target = left_pane
+        for i, (rec, plan) in enumerate(runs):
+            remaining = len(runs) - i
+            split = ["-v", "-b", "-l", "62%"]
+            if i:
+                split = ["-h", "-l", str((size.columns + 1) * remaining // len(runs) - 1)]
+            script = _agent_pane_script(rec, plan)
+            target = _run_tmux([
+                *base, "split-window", "-d", *split, "-P", "-F", "#{pane_id}",
+                "-t", target, "-c", str(plan.cwd), f"bash {shlex.quote(str(script))}",
+            ]).stdout.strip()
+            _set_pane_label(base, target, f"{rec.run_id} · {rec.display_name}")
+
+    command_width = max(26, size.columns // 4)
 
     right_pane = _run_tmux(
         [
             *base,
             "split-window",
             "-h",
+            "-l",
+            str(max(1, size.columns - command_width - 1)),
             "-P",
             "-F",
             "#{pane_id}",
             "-t",
-            f"{session}:scorer",
+            left_pane,
             "-c",
             str(repo_root),
-            f"bash {shlex.quote(str(scorer_script))}",
+            _panel_command("scores"),
         ]
     ).stdout.strip()
     _set_pane_label(base, right_pane, "Scorer Console")
 
-    windows: list[tuple[int, str, str]] = [(0, "scorer", "Prompts & Guide | Scorer Console")]
+    summary = "Commands | Scores"
+    if active_layout == "dashboard":
+        summary += " · " + ", ".join(rec.run_id for rec, _ in runs)
+    windows: list[tuple[int, str, str]] = [(0, "scorer", summary)]
 
     if active_layout == "grid":
         first_rec, first_plan = runs[0]
@@ -421,26 +395,9 @@ def start_cockpit_session(
 
         labels = ", ".join(rec.run_id for rec, _ in runs)
         windows.append((1, "runs", f"Tiled panes: {labels}"))
-    else:
+    elif active_layout != "dashboard":
         for idx, (rec, plan) in enumerate(runs, start=1):
-            script = _agent_pane_script(rec, plan)
-            pane_id = _run_tmux(
-                [
-                    *base,
-                    "new-window",
-                    "-P",
-                    "-F",
-                    "#{pane_id}",
-                    "-t",
-                    f"{session}:",
-                    "-n",
-                    rec.run_id,
-                    "-c",
-                    str(plan.cwd),
-                    f"bash {shlex.quote(str(script))}",
-                ]
-            ).stdout.strip()
-            _set_pane_label(base, pane_id, f"{rec.run_id} · {rec.display_name}")
+            open_agent_window(base, session, rec, plan)
             windows.append((idx, rec.run_id, f"{rec.display_name} ({rec.workspace_dir})"))
 
     # Focus the Scorer Console pane on Window 0 so the user immediately sees the overview

@@ -1046,7 +1046,9 @@ def _capture_analysis_text(
     )
 
     choice = single_select(console, "How would you like to provide the Prompt 1 analysis?", options)
-    if not choice or choice == "skip":
+    if not choice:
+        raise KeyboardInterrupt
+    if choice == "skip":
         return None
     if choice == "saved":
         return saved_path.read_text(encoding="utf-8", errors="replace").strip()
@@ -1137,6 +1139,9 @@ def run_score(
             analysis_path_arg=analysis_path_arg,
             text_artifacts=text_artifacts,
         )
+    except KeyboardInterrupt:
+        console.print("[dim]Scoring canceled.[/dim]")
+        return 130
     except FileNotFoundError as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         return 1
@@ -1350,8 +1355,13 @@ def run_tmux_config(console: Console, *, reset: bool = False) -> int:
         "Default layout for simultaneous runs",
         [
             MenuItem(
+                value="dashboard",
+                label="Dashboard (Recommended)",
+                detail="Agents above commands and scores, separate windows on small screens",
+            ),
+            MenuItem(
                 value="windows",
-                label="Windows (Recommended)",
+                label="Windows",
                 detail="Window 0: Scorer & Prompts · Windows 1..N: One full window per agent",
             ),
             MenuItem(
@@ -1547,6 +1557,8 @@ def run_tmux_start(
         rec.mark_launched()
     save_config(cfg)
 
+    if (layout or cfg.tmux.layout) == "dashboard" and info.layout == "windows":
+        console.print("Using separate agent windows because the dashboard would be too small.")
     table = Table(title=f"tmux session '{info.session_name}' ready", border_style="green", title_justify="left")
     table.add_column("Window", style="bold cyan", width=8)
     table.add_column("Name", style="bold white")
@@ -1560,8 +1572,8 @@ def run_tmux_start(
 
     if detached:
         console.print(
-            f"[bold green]✓ Started detached.[/bold green] "
-            f"Attach with [bold cyan]uv run nerd-bench tmux attach[/bold cyan]\n"
+            "[bold green]✓ Started detached.[/bold green] "
+            "Attach with [bold cyan]uv run nerd-bench tmux attach[/bold cyan]\n"
         )
         return 0
 
@@ -2028,8 +2040,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tmux_start.add_argument(
         "--layout",
-        choices=("windows", "grid"),
-        help="Layout for agent runs: 'windows' (1 window per agent) or 'grid' (tiled panes).",
+        choices=("dashboard", "windows", "grid"),
+        help="Dashboard with agents above controls, individual windows, or a separate grid.",
     )
     tmux_start.add_argument(
         "--session",

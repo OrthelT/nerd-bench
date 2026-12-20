@@ -70,7 +70,7 @@ uv run nerd-bench --benchmark <agent>
 
 ### Option B — tmux cockpit (multiple simultaneous runs + scorer)
 
-If you have `tmux`, run several agents at once alongside a dedicated scorer window:
+Use `tmux` to watch several agents, copy prompts and score runs from one dashboard.
 
 1. **(Optional, once)** Generate and customize `~/.config/nerd-bench/tmux.conf` and pick your default layout & agents:
 
@@ -78,17 +78,30 @@ If you have `tmux`, run several agents at once alongside a dedicated scorer wind
 uv run nerd-bench tmux config
 ```
 
-2. Launch the cockpit (Window `0` = Prompts + Scorer Console; Windows `1..N` = your agents, or `--layout grid` for tiled side-by-side panes):
+2. Launch the cockpit. Use the first command to choose agents or the second to start two configured agents on the dashboard.
 
 ```sh
 uv run nerd-bench tmux start
-uv run nerd-bench tmux start claude codex --layout grid
+uv run nerd-bench tmux start claude codex --layout dashboard
 ```
 
-3. **Using the cockpit:**
-   - **Switch windows / panes:** Click tabs in the bottom bar with your mouse, or press `Ctrl+b 0` (scorer) and `Ctrl+b 1`, `2`, … (agent runs). Each pane's top header stays pinned to its `Run ID`.
-   - **Paste prompts without copying:** `1-check`, `2-prompt1`, and `3-prompt2` are pre-loaded into tmux paste buffers—press `Ctrl+b =` inside any agent pane and hit Enter on the prompt you want.
-   - **Detach / reattach / stop:** Press `Ctrl+b d` to detach while agents keep running; rejoin with `uv run nerd-bench tmux attach` or tear down with `uv run nerd-bench tmux kill`.
+New configurations default to **Dashboard**. Existing configurations keep their saved layout. Choose Dashboard in `tmux config` to save it. Changes take effect in a new session. To try it while another session is running, add `--session trial` to the start command. This starts new runs.
+
+The dashboard places agents across the top. Commands and Scores share the bottom row, roughly 25% and 75% of the width. At launch it needs at least 40 rows, 104 columns and room for 60 columns per agent plus dividers. On smaller screens it opens separate agent windows. You can also choose `--layout windows` for individual windows or `--layout grid` for agents tiled in a second window.
+
+3. Click a pane or use `Ctrl+b o` to focus it. The controls stay open and Scores refreshes once a second.
+
+| Action | Control |
+| --- | --- |
+| Preview a prompt | In Commands, use the arrows to highlight a prompt and press `P`. Press Esc to return. |
+| Copy and paste | Click **Copy** or press `1` (check), `2` (analysis) or `3` (website). Focus the agent, press `Ctrl+b ]` to paste, then submit. `Ctrl+b =` still lists the named buffers. |
+| Get help or commands | Press `H` for the walkthrough or `C` for shortcuts and CLI commands. Scroll with arrows. |
+| Score a run | In Scores, select a run and press `S` or Enter. From Commands, `S` opens the run picker. The scoring dialog expands temporarily. Press `D` in Scores to read the saved scorecard. |
+| Launch another agent | Press `N` and choose an agent. Switch to its new window with `Ctrl+b w`. |
+| Resize | Drag borders, use `+` / `-` for width or `]` / `[` for height, or press `Z` to zoom and restore. `R` shows these controls. |
+| Detach | Press `Ctrl+b d` to leave agents running. Rejoin with `uv run nerd-bench tmux attach`. |
+
+Copy also tries the system clipboard. **Save the complete analysis reply before copying the website prompt.** Follow steps 4–6 below for the freshness check, fresh chat and scoring rules. You decide when the website is complete and start scoring. The dashboard records launch and score status, so an idle agent can still show `launched`.
 
 ### Automatic run versioning
 
@@ -166,6 +179,7 @@ The scorer will:
 
 ## Future features
 
+- [**Automatic scoring and unattended runs**](docs/auto-score.md) — Proposed workflow, completion rules, implementation starting points and acceptance tests.
 - **Result aggregation:** Aggregate recorded `score.json` files across versioned runs, agents, and tested models into side-by-side leaderboards, per-criterion breakdowns, multi-run averages/variance, inter-evaluator comparisons, and CSV/JSON/Markdown exports. Every scored run already writes a structured `score.json` manifest so existing runs will feed directly into aggregation once implemented.
 
 ---

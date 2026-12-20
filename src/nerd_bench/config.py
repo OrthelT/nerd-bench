@@ -216,7 +216,7 @@ class TmuxSettings:
     """Saved preferences for the tmux multi-run benchmark cockpit."""
 
     session_name: str = "nerd-bench"
-    layout: str = "windows"  # "windows" | "grid"
+    layout: str = "dashboard"  # dashboard, windows or grid
     default_agents: list[str] = field(default_factory=list)
     inherit_user_tmux_conf: bool = True
     config_file: str = ""
@@ -230,7 +230,7 @@ class TmuxSettings:
     def from_dict(cls, data: dict[str, Any]) -> TmuxSettings:
         return cls(
             session_name=data.get("session_name", "nerd-bench"),
-            layout=data.get("layout", "windows"),
+            layout=data.get("layout", "dashboard"),
             default_agents=list(data.get("default_agents", [])),
             inherit_user_tmux_conf=bool(data.get("inherit_user_tmux_conf", True)),
             config_file=str(data.get("config_file", "")),
